@@ -227,7 +227,7 @@ b{font-weight:900}
 }
 @keyframes cpulse{0%{transform:scale(.55);opacity:.2}60%{transform:scale(1.12);opacity:1}100%{transform:scale(1);opacity:1}}
 .popjudge{
-  position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);
+  position:absolute;left:50%;top:13%;transform:translate(-50%,-50%);
   font-size:26px;font-weight:900;letter-spacing:-0.02em;line-height:1;pointer-events:none;
   opacity:0;white-space:nowrap;padding:2px 10px;border-radius:999px;
   background:rgba(255,255,255,.86);box-shadow:0 2px 8px rgba(23,72,133,.16);
