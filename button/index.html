@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>박자에 원수갚기 · 버튼 연주 연습 (시범판)</title>
+<meta name="description" content="큰 원형 버튼을 음표 길이만큼 꾹 누르고, 쉼표에서 손을 떼는 색소폰 숨 길이 연습. 『박자에 원수갚기』 리듬 악보가 흐르며 박자·길이·쉼표를 채점합니다.">
+<meta name="theme-color" content="#e8f4ff">
+<link rel="icon" type="image/png" href="../icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="버튼 연주">
+<link rel="stylesheet" href="styles.css?v=20261211c">
+</head>
+<body>
+<div class="wrap" id="wrap">
+
+  <header class="topbar">
+    <div class="songrow" id="songRow" role="group" aria-label="시범 곡 고르기"></div>
+    <div class="setrow">
+      <div class="seg" role="group" aria-label="빠르기">
+        <span class="seglbl">빠르기</span>
+        <button class="segbtn" data-bpm="60" type="button">60</button>
+        <button class="segbtn" data-bpm="72" type="button">72</button>
+      </div>
+      <button class="sndbtn" id="soundBtn" type="button" aria-pressed="true">🔊 소리</button>
+    </div>
+  </header>
+
+  <div class="stage" id="stage">
+    <div class="scorebox" id="scoreBox">
+      <p class="scorecap" id="scoreCap"><b>1과 · 한 박과 쉼</b><span>4분음표 · 4분쉼표</span></p>
+      <div class="scoreinner" id="scoreInner"></div>
+      <div class="countin" id="countIn" hidden><span id="countN">4</span></div>
+      <div class="popjudge" id="pop" aria-live="polite"></div>
+    </div>
+
+    <div class="padzone" id="padZone">
+      <p class="status" id="status" aria-live="polite">한 박씩 불고, 넷째 박은 손을 떼어 쉽니다.</p>
+
+      <div class="playrow">
+        <div class="charcol">
+          <div class="bubble" id="bubble" hidden></div>
+          <div class="char" id="char" data-face="idle" aria-hidden="true">
+            <svg class="charfig" viewBox="0 0 120 152">
+              <ellipse class="shadow" cx="60" cy="143" rx="29" ry="6"></ellipse>
+              <path class="arm" d="M36 98 L22 84"></path>
+              <path class="arm" d="M84 98 L99 82"></path>
+              <circle class="hand" cx="21" cy="82" r="5.4"></circle>
+              <circle class="hand" cx="100" cy="80" r="5.4"></circle>
+              <ellipse class="foot" cx="47" cy="137" rx="8.5" ry="5.4"></ellipse>
+              <ellipse class="foot" cx="73" cy="137" rx="8.5" ry="5.4"></ellipse>
+              <ellipse class="cbody" cx="60" cy="107" rx="27" ry="29"></ellipse>
+              <ellipse class="cbelly" cx="60" cy="111" rx="15.5" ry="18"></ellipse>
+              <g class="antenna">
+                <path d="M60 23 L60 7" stroke-linecap="round"></path>
+                <ellipse cx="67" cy="8" rx="6.2" ry="4.7" transform="rotate(-18 67 8)"></ellipse>
+              </g>
+              <circle class="chead" cx="60" cy="52" r="33"></circle>
+              <ellipse class="cheek" cx="36" cy="62" rx="6.4" ry="4.2"></ellipse>
+              <ellipse class="cheek" cx="84" cy="62" rx="6.4" ry="4.2"></ellipse>
+              <g class="e-normal"><circle class="ink" cx="47" cy="50" r="3.8"></circle><circle class="ink" cx="73" cy="50" r="3.8"></circle></g>
+              <g class="e-happy"><path d="M42 52 q5 -7 10 0" fill="none" stroke-width="2.9" stroke-linecap="round"></path><path d="M68 52 q5 -7 10 0" fill="none" stroke-width="2.9" stroke-linecap="round"></path></g>
+              <g class="e-star"><text x="47" y="57" font-size="16" text-anchor="middle">★</text><text x="73" y="57" font-size="16" text-anchor="middle">★</text></g>
+              <g class="e-o"><circle cx="47" cy="50" r="5.4" fill="none" stroke-width="2.8"></circle><circle cx="73" cy="50" r="5.4" fill="none" stroke-width="2.8"></circle></g>
+              <g class="brows"><path d="M41 41 l8 3" stroke-width="2.4" stroke-linecap="round"></path><path d="M79 41 l-8 3" stroke-width="2.4" stroke-linecap="round"></path></g>
+              <path class="m-smile" d="M52 61 Q60 69 68 61" fill="none" stroke-width="2.8" stroke-linecap="round"></path>
+              <g class="m-open"><ellipse cx="60" cy="64" rx="6.6" ry="7.6"></ellipse><ellipse class="tongue" cx="60" cy="68" rx="4" ry="3"></ellipse></g>
+              <path class="m-flat" d="M53 64 L67 64" stroke-width="2.6" stroke-linecap="round"></path>
+              <path class="m-wavy" d="M51 64 q4.5 -4.5 9 0 q4.5 4.5 9 0" fill="none" stroke-width="2.6" stroke-linecap="round"></path>
+              <path class="sweat" d="M92 33 q7 9 0 13 q-7 -4 0 -13Z"></path>
+            </svg>
+          </div>
+        </div>
+
+        <button class="bigbtn" id="bigBtn" type="button" aria-label="연주 버튼 — 누르고 있으면 소리가 나고, 떼면 멈춥니다">
+          <svg class="ring" viewBox="0 0 200 200" aria-hidden="true">
+            <circle class="ringbg" cx="100" cy="100" r="88"></circle>
+            <circle class="ringneed" id="ringNeed" cx="100" cy="100" r="88"></circle>
+            <circle class="ringfg" id="ringFg" cx="100" cy="100" r="88"></circle>
+          </svg>
+          <span class="face"><b id="face">시작</b><small id="faceSub">눌렀다 떼면 4박 뒤 시작</small></span>
+        </button>
+
+        <div class="sidecol">
+          <div class="beatdots" id="beatDots" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div class="combonum" id="comboNum"></div>
+        </div>
+      </div>
+
+      <div class="footline">
+        <span id="combo" class="combo"></span>
+        <span id="hint" class="hint">스페이스바도 돼요</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="fxlayer" id="fxLayer" aria-hidden="true"></div>
+
+  <div class="result" id="result" hidden>
+    <div class="confetti" id="confetti" aria-hidden="true"></div>
+    <div class="rescard">
+      <div class="char reschar" id="resChar" data-face="cheer" aria-hidden="true"></div>
+      <p class="reshead" id="resHead">연주 끝!</p>
+      <div class="accbig"><b id="resAcc">0</b><span>%</span></div>
+      <div class="resstars" id="resStars">★★★</div>
+      <p class="resmsg" id="resMsg"></p>
+      <div class="resgrid">
+        <div class="rcell"><span>시작 정확</span><b id="resOnset">0/0</b></div>
+        <div class="rcell"><span>길이 유지</span><b id="resHold">0/0</b></div>
+        <div class="rcell"><span>쉼표 지킴</span><b id="resRest">0/0</b></div>
+      </div>
+      <p class="resword" id="resWord"></p>
+      <p class="resline" id="resLine"></p>
+      <div class="resbtns">
+        <button class="btn primary" id="resAgain" type="button">다시 하기</button>
+        <button class="btn" id="resClose" type="button">다른 시범곡</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+<script src="songs.js?v=20261211c"></script>
+<script src="score.js?v=20261211c"></script>
+<script src="app.js?v=20261211c"></script>
+</body>
+</html>

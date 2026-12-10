@@ -1,0 +1,1017 @@
+/* ══════════════════════════════════════════════════════════════
+   박자에 원수갚기 · 버튼 연주 연습 (시범판)
+   - 큰 원형 버튼을 음표 길이만큼 꾹 누르고, 쉼표에서 손을 뗀다
+   - 누르고 있는 동안 색소폰 느낌의 지속음이 나고, 떼면 즉시 멈춘다
+   - 시작(Onset) · 길이 유지(Hold) · 쉼표(Rest)를 나눠서 채점한다
+   ══════════════════════════════════════════════════════════════ */
+(function () {
+  'use strict';
+
+  var SONGS = window.BUTTON_SONGS || [];
+
+  /* 판정 기준 — 시니어 학습자에게 넉넉하게 */
+  var C = {
+    PERFECT: 130,     /* 시작 ±130ms  → PERFECT */
+    GOOD: 230,        /* 시작 ±230ms  → GOOD */
+    HOLD_OK: 0.65,    /* 음 길이의 65% 이상 누르면 길이 유지 성공 */
+    HOLD_GOOD: 0.45,  /* 45~65% → 짧았어요(GOOD) */
+    TAP_MAX: 0.5,     /* 반 박 이하(8분음표)는 톡 눌러도 인정 */
+    REST_GRACE: 200,  /* 쉼표가 시작된 뒤 이만큼은 늦게 떼어도 봐 준다 */
+    AHEAD: 450,       /* 음표보다 이만큼 먼저 누르면 '조금 빨라요' */
+    TAIL: 600         /* 곡 끝 여유 */
+  };
+
+  var S = {
+    songIx: 0, bpm: 60, sound: true,
+    phase: 'idle',              /* idle | count | play | done */
+    cells: [], notes: [], rests: [], systems: [],
+    beatMs: 1000, totalMs: 0,
+    startAbs: 0, timeOffset: 0, clockAudio: false,
+    vt: 0, test: false, raf: 0,
+    pressed: false, downMs: 0, heldNote: null, ignoreUntilUp: false,
+    combo: 0, maxCombo: 0, points: 0,
+    perfect: 0, good: 0, miss: 0,
+    restHit: {},
+    winStart: 0, nShow: 2, vbW: 340, svgW: 0,
+    curHi: -1, countShown: -1, quiet: false,
+    lastStatus: '', lastFace: '', lastSub: ''
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function setText(el, t) { if (el && el.textContent !== t) el.textContent = t; }
+
+  /* ───────────── 소리 ───────────── */
+  var AC = null, MASTER = null, TONE = null;
+
+  function ensureAudio() {
+    if (AC) {
+      if (AC.state === 'suspended') { try { AC.resume(); } catch (e) {} }
+      return AC;
+    }
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    try {
+      AC = new Ctx();
+      MASTER = AC.createGain();
+      MASTER.gain.value = 0.9;
+      MASTER.connect(AC.destination);
+    } catch (e) { AC = null; }
+    return AC;
+  }
+  function unlockAudio() {
+    var a = ensureAudio();
+    if (a && a.state === 'suspended') { try { a.resume(); } catch (e) {} }
+  }
+  function audioLive() { return !!AC && AC.state === 'running'; }
+
+  function clickAt(when, accent) {
+    if (!S.sound) return;
+    var a = ensureAudio(); if (!a) return;
+    var t = Math.max(when, a.currentTime + 0.002);
+    var o = a.createOscillator(), g = a.createGain();
+    o.type = 'square';
+    o.frequency.value = accent ? 1500 : 1000;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(accent ? 0.10 : 0.055, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+    o.connect(g); g.connect(MASTER);
+    o.start(t); o.stop(t + 0.07);
+  }
+
+  var SEMI = [0, 1, 3, 5, 7, 8, 10];
+  function stepFreq(step) {
+    var oct = Math.floor(step / 7), idx = step - oct * 7;
+    var midi = 64 + SEMI[((idx % 7) + 7) % 7] + 12 * oct;
+    return 440 * Math.pow(2, (midi - 69) / 12);
+  }
+
+  /* 누르고 있는 동안 이어지는 색소폰·리드 느낌의 지속음 */
+  function startTone(cell) {
+    if (!S.sound) return;
+    var a = ensureAudio(); if (!a) return;
+    stopTone(true);
+    var song = SONGS[S.songIx];
+    var step = (cell && cell.step != null) ? cell.step : (song && song.pitch != null ? song.pitch : 2);
+    var f = stepFreq(step);
+    var t = a.currentTime;
+    var o1 = a.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = f;
+    var o2 = a.createOscillator(); o2.type = 'triangle'; o2.frequency.value = f * 1.004;
+    var lp = a.createBiquadFilter(); lp.type = 'lowpass';
+    lp.frequency.value = Math.min(2800, Math.max(700, f * 4.4)); lp.Q.value = 0.7;
+    var g = a.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.19, t + 0.055);      /* 짧고 따뜻한 어택 */
+    var lfo = a.createOscillator(); lfo.frequency.value = 5.1;
+    var lg = a.createGain(); lg.gain.value = f * 0.005;
+    lfo.connect(lg); lg.connect(o1.frequency); lg.connect(o2.frequency);
+    o1.connect(lp); o2.connect(lp); lp.connect(g); g.connect(MASTER);
+    o1.start(t); o2.start(t); lfo.start(t);
+    TONE = { o1: o1, o2: o2, lfo: lfo, g: g };
+  }
+  function stopTone(fast) {
+    if (!TONE) return;
+    var a = ensureAudio();
+    var t0 = TONE; TONE = null;
+    try {
+      var t = a ? a.currentTime : 0;
+      var r = fast ? 0.012 : 0.06;
+      t0.g.gain.cancelScheduledValues(t);
+      t0.g.gain.setValueAtTime(Math.max(0.0001, t0.g.gain.value), t);
+      t0.g.gain.linearRampToValueAtTime(0.0001, t + r);
+      t0.o1.stop(t + r + 0.03); t0.o2.stop(t + r + 0.03); t0.lfo.stop(t + r + 0.03);
+    } catch (e) {}
+  }
+
+  /* ───────────── 곡 짓기 ───────────── */
+  function buildSong() {
+    var song = SONGS[S.songIx];
+    if (!song) return;
+    S.beatMs = 60000 / S.bpm;
+    S.cells = []; S.notes = []; S.rests = [];
+    song.measures.forEach(function (m, mi) {
+      m.forEach(function (c) {
+        var i = S.cells.length;
+        var cell = {
+          i: i, m: mi, t: mi * 4 + c.t, dur: c.d,
+          step: (c.s == null ? null : c.s), rest: (c.s == null),
+          onset: null, hold: null, q: null, downMs: 0
+        };
+        cell.onMs = cell.t * S.beatMs;
+        cell.endMs = (cell.t + cell.dur) * S.beatMs;
+        S.cells.push(cell);
+        if (cell.rest) S.rests.push(cell); else S.notes.push(cell);
+      });
+    });
+    S.totalMs = song.measures.length * 4 * S.beatMs;
+    S.systems = song.measures.map(function (m, mi) {
+      var first = null, list = [];
+      S.cells.forEach(function (c) { if (c.m === mi) { if (!first) first = c; list.push(c); } });
+      return { m: mi, cells: list, index0: first ? first.i : 0 };
+    });
+  }
+
+  /* ───────────── 악보 그리기 ───────────── */
+  function sysSvg(sys) {
+    var song = SONGS[S.songIx];
+    var mapped = sys.cells.map(function (c) {
+      return { t: c.t - c.m * 4, dur: c.dur, rest: c.rest, step: c.step, m: 0 };
+    });
+    return RBScore.system(mapped, {
+      type: song.type || 'rhythm',
+      wide: false,
+      vbW: S.vbW,
+      first: sys.m === 0,
+      measures: 1,
+      measureNo: 0,
+      index0: sys.index0,
+      melody: !!song.melody,
+      last: sys.m === song.measures.length - 1
+    });
+  }
+
+  function layoutScore(reset) {
+    var inner = $('scoreInner');
+    var W = inner.clientWidth - 6;
+    var H = inner.clientHeight - 4;
+    if (W < 80 || H < 50 || !S.systems.length) return;
+
+    if (reset) S.winStart = 0;
+    var nShow = Math.min(2, S.systems.length);
+    var user = S.systems;   /* 전체 마디 */
+    S.winStart = clamp(S.winStart, 0, Math.max(0, user.length - 1));
+    function fit(list, gap) {
+      var vbW = 300, out = [], guard = 0;
+      function draw(w) { S.vbW = w; return list.map(sysSvg); }
+      out = draw(vbW);
+      while (out.some(function (o) { return o.tight; }) && guard++ < 22) {
+        vbW = Math.round(vbW * 1.06); out = draw(vbW);
+      }
+      guard = 0;
+      while (guard++ < 46) {
+        var total = gap * (out.length - 1);
+        out.forEach(function (o) { total += W * o.height / vbW; });
+        if (total <= H) break;
+        vbW = Math.round(vbW * 1.06); out = draw(vbW);
+      }
+      var sumH = 0;
+      out.forEach(function (o) { sumH += o.height; });
+      var maxW = Math.floor((H - gap * (out.length - 1)) * vbW / Math.max(1, sumH));
+      return { out: out, vbW: vbW, sw: Math.max(110, Math.min(W, maxW)) };
+    }
+    var GAP = 11;
+    nShow = Math.min(nShow, user.length - S.winStart);
+    var res = fit(user.slice(S.winStart, S.winStart + nShow), GAP);
+    /* 두 단이 너무 작아지면(짧은 화면) 지금 줄 하나만 크게 — 페이지를 넘겨 가며 */
+    if (res.sw < 190 && nShow > 1) {
+      nShow = 1;
+      res = fit(user.slice(S.winStart, S.winStart + 1), GAP);
+    }
+    S.nShow = nShow;
+    S.vbW = res.vbW;
+    S.svgW = res.sw;
+
+    var html = '<div class="page">';
+    res.out.forEach(function (o) {
+      html += '<div class="syswrap" style="width:' + res.sw + 'px">' + o.svg + '</div>';
+    });
+    html += '</div>';
+    inner.innerHTML = html;
+    applyMarks();
+    highlight(S.curHi);
+  }
+
+  function mark(i, cls) {
+    var el = $('scoreInner').querySelector('g.beat[data-i="' + i + '"]');
+    if (!el) return;
+    el.classList.remove('hit-perfect', 'hit-good', 'beat-miss');
+    if (cls) el.classList.add(cls);
+  }
+  function applyMarks() {
+    S.notes.forEach(function (n) {
+      if (n.q === 'perfect') mark(n.i, 'hit-perfect');
+      else if (n.q === 'good') mark(n.i, 'hit-good');
+      else if (n.q === 'miss') mark(n.i, 'beat-miss');
+    });
+    S.rests.forEach(function (r) { if (S.restHit[r.i]) mark(r.i, 'beat-miss'); });
+  }
+  function highlight(i) {
+    var inner = $('scoreInner');
+    var prev = inner.querySelector('g.beat.on');
+    if (prev) prev.classList.remove('on');
+    if (i >= 0) {
+      var el = inner.querySelector('g.beat[data-i="' + i + '"]');
+      if (el) el.classList.add('on');
+    }
+    S.curHi = i;
+  }
+
+  function flash(kind, text) {
+    var pop = $('pop');
+    pop.className = 'popjudge' + (kind ? ' ' + kind : '');
+    pop.textContent = text;
+    void pop.offsetWidth;
+    pop.classList.add('show');
+  }
+
+  function status(text, cls) {
+    var el = $('status');
+    setText(el, text);
+    var want = 'status' + (cls ? ' ' + cls : '');
+    if (el.className !== want) el.className = want;
+  }
+  function face(main, sub) {
+    setText($('face'), main);
+    setText($('faceSub'), sub);
+  }
+
+  /* ───────────── 캐릭터 · 말풍선 ───────────── */
+  var CH = { pulse: '', until: 0, base: '', bt1: 0, bt2: 0 };
+
+  function setFace(f) {
+    var el = $('char');
+    if (el && el.getAttribute('data-face') !== f) el.setAttribute('data-face', f);
+  }
+  function bubble(text, ms) {
+    var b = $('bubble');
+    if (!b) return;
+    b.textContent = text;
+    b.hidden = false;
+    b.classList.remove('show');
+    void b.offsetWidth;
+    b.classList.add('show');
+    clearTimeout(CH.bt1); clearTimeout(CH.bt2);
+    CH.bt1 = setTimeout(function () {
+      b.classList.remove('show');
+      CH.bt2 = setTimeout(function () { b.hidden = true; }, 220);
+    }, ms || 1100);
+  }
+  function charPulse(f, text, ms) {
+    if (S.quiet) return;
+    CH.pulse = f;
+    CH.until = Date.now() + (ms || 850);
+    setFace(f);
+    if (text) bubble(text, (ms || 850) + 260);
+  }
+  function updateChar(ms) {
+    if (CH.pulse && Date.now() < CH.until) return;
+    CH.pulse = '';
+    var f = 'idle';
+    if (S.phase === 'play') {
+      var c = currentCell(ms);
+      if (S.pressed && !S.heldNote) f = 'shock';
+      else if (S.pressed && S.heldNote) f = 'focus';
+      else if (c && !c.rest && (c.onMs - ms) <= 600) f = 'go';
+    } else if (S.phase === 'done') {
+      f = 'cheer';
+    }
+    if (f !== CH.base) { CH.base = f; setFace(f); }
+  }
+
+  /* ───────────── 터치 이펙트 · 꽃가루 ───────────── */
+  var EMOJI = {
+    press: ['🎵', '🎶', '✨', '⭐', '🎵'],
+    perfect: ['✨', '⭐', '🎉'],
+    good: ['💧', '✨'],
+    miss: ['💧', '😅'],
+    rest: ['🤫', '💦']
+  };
+  function fxAt(kind) {
+    var layer = $('fxLayer');
+    var el = $('bigBtn');
+    if (!layer || !el) return;
+    var r = el.getBoundingClientRect();
+    var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    var list = EMOJI[kind] || EMOJI.press;
+    var n = (kind === 'press') ? 5 : Math.min(3, list.length + 1);
+    var R0 = r.width * 0.34;
+    for (var i = 0; i < n; i++) {
+      var d = document.createElement('span');
+      d.className = 'pfx';
+      d.textContent = list[i % list.length];
+      var ang = -Math.PI / 2 + (i - (n - 1) / 2) * 0.5 + (Math.random() - 0.5) * 0.35;
+      var dist = 46 + Math.random() * 66;
+      d.style.left = (cx + Math.cos(ang) * R0) + 'px';
+      d.style.top = (cy + Math.sin(ang) * R0) + 'px';
+      d.style.fontSize = (16 + Math.random() * 11) + 'px';
+      d.style.setProperty('--dx', (Math.cos(ang) * dist).toFixed(1) + 'px');
+      d.style.setProperty('--dy', (Math.sin(ang) * dist).toFixed(1) + 'px');
+      d.style.setProperty('--rot', (Math.random() * 70 - 35).toFixed(0) + 'deg');
+      layer.appendChild(d);
+      (function (node) {
+        setTimeout(function () { if (node.parentNode) node.parentNode.removeChild(node); }, 1020);
+      })(d);
+    }
+    if (kind === 'press') {
+      var ring = document.createElement('span');
+      ring.className = 'ringburst';
+      ring.style.left = cx + 'px';
+      ring.style.top = cy + 'px';
+      layer.appendChild(ring);
+      setTimeout(function () { if (ring.parentNode) ring.parentNode.removeChild(ring); }, 780);
+    }
+  }
+  function confetti(n) {
+    var box = $('confetti');
+    if (!box) return;
+    box.innerHTML = '';
+    var colors = ['#ffd23f', '#ff8a3d', '#2f6fe0', '#31c46f', '#ff5c8a', '#8a5cf6', '#28c2d6'];
+    for (var i = 0; i < (n || 46); i++) {
+      var p = document.createElement('i');
+      var w = 6 + Math.random() * 7;
+      p.style.left = (Math.random() * 100) + '%';
+      p.style.width = w.toFixed(1) + 'px';
+      p.style.height = (w * 1.4).toFixed(1) + 'px';
+      p.style.background = colors[i % colors.length];
+      p.style.animationDuration = (1.9 + Math.random() * 1.6).toFixed(2) + 's';
+      p.style.animationDelay = (Math.random() * 0.55).toFixed(2) + 's';
+      box.appendChild(p);
+    }
+    setTimeout(function () { box.innerHTML = ''; }, 4600);
+  }
+  function updateBeats(ms) {
+    var dots = $('beatDots') ? $('beatDots').children : [];
+    var beat = -1;
+    if (S.phase === 'play') beat = Math.floor(ms / S.beatMs) % 4;
+    for (var i = 0; i < dots.length; i++) {
+      dots[i].classList.toggle('one', i === 0);
+      dots[i].classList.toggle('on', i === beat);
+    }
+  }
+
+  /* ───────────── 시계 ───────────── */
+  function clockSec() {
+    if (S.test) return S.vt;
+    if (S.clockAudio && AC && AC.state === 'running') return AC.currentTime;
+    return performance.now() / 1000;
+  }
+  function nowMs() { return (clockSec() - S.startAbs + S.timeOffset) * 1000; }
+
+  /* ───────────── 판정 ───────────── */
+  function nearestNote(ms) {
+    var best = null, bd = 1e9;
+    for (var i = 0; i < S.notes.length; i++) {
+      var n = S.notes[i];
+      if (n.onset) continue;
+      var d = Math.abs(ms - n.onMs);
+      if (d < bd) { bd = d; best = n; }
+    }
+    return (best && bd <= C.GOOD) ? best : null;
+  }
+  function restAt(ms) {
+    for (var i = 0; i < S.rests.length; i++) {
+      var r = S.rests[i];
+      if (ms >= r.onMs && ms < r.endMs) return r;
+    }
+    return null;
+  }
+  function nextNoteAhead(ms) {
+    for (var i = 0; i < S.notes.length; i++) {
+      var n = S.notes[i];
+      if (!n.onset && n.onMs >= ms) return n;
+    }
+    return null;
+  }
+  function currentCell(ms) {
+    var cur = null;
+    for (var i = 0; i < S.cells.length; i++) {
+      if (S.cells[i].onMs <= ms + 1e-6) cur = S.cells[i]; else break;
+    }
+    return cur;
+  }
+
+  function resolveNote(n, late) {
+    if (n.q) return;
+    var q;
+    if (n.onset === 'miss' || n.hold === 'miss') q = 'miss';
+    else if (n.onset === 'perfect' && n.hold === 'ok') q = 'perfect';
+    else q = 'good';
+    n.q = q;
+    if (q === 'miss') {
+      S.combo = 0; S.miss++;
+      flash('miss', late ? '새 음은 끊고 다시!' : 'MISS');
+      mark(n.i, 'beat-miss');
+      fxAt('miss');
+      charPulse('sweat', late ? '새 음은 끊었다 다시!' : '앗, 놓쳤어요', 1100);
+    } else {
+      S.combo++; S.maxCombo = Math.max(S.maxCombo, S.combo);
+      if (q === 'perfect') {
+        S.perfect++; S.points += 100;
+        mark(n.i, 'hit-perfect');
+        if (S.combo >= 3) {
+          fxAt('perfect');
+          charPulse('star', '🔥 ' + S.combo + '콤보! 칼박자!', 950);
+        } else {
+          charPulse('star', '', 600);
+        }
+      } else {
+        S.good++; S.points += 60;
+        mark(n.i, 'hit-good');
+        if (n.hold === 'short') {
+          flash('good', '짧았어요!');
+          fxAt('good');
+          charPulse('sweat', '조금만 더 길게~', 1300);
+        } else {
+          charPulse('go', '', 500);
+        }
+      }
+    }
+    updateFoot();
+  }
+
+  function restViolation(r) {
+    if (S.restHit[r.i]) return;
+    S.restHit[r.i] = true;
+    S.combo = 0;
+    S.points = Math.max(0, S.points - 30);
+    S.heldNote = null;
+    stopTone();
+    flash('rest', '쉼표예요! 손 떼세요');
+    mark(r.i, 'beat-miss');
+    fxAt('rest');
+    charPulse('shock', '앗! 쉼표예요 🤫', 1500);
+    updateFoot();
+  }
+
+  function press() {
+    if (S.phase !== 'play') return;
+    if (S.pressed) return;
+    var ms = nowMs();
+    S.pressed = true; S.downMs = ms;
+    S.heldNote = null;
+
+    var n = nearestNote(ms);
+    if (n) {
+      var d = ms - n.onMs;
+      n.onset = (Math.abs(d) <= C.PERFECT) ? 'perfect' : 'good';
+      n.downMs = ms;
+      S.heldNote = n;
+      startTone(n);
+      mark(n.i, n.onset === 'perfect' ? 'hit-perfect' : 'hit-good');
+      flash(n.onset === 'perfect' ? 'perfect' : 'good', n.onset === 'perfect' ? 'PERFECT!' : 'GOOD!');
+      fxAt('press');
+      charPulse(n.onset === 'perfect' ? 'star' : 'go', '', 500);
+      updateFoot();
+      return;
+    }
+
+    var r = restAt(ms);
+    var ahead = nextNoteAhead(ms);
+    if (r && (ms - r.onMs) >= C.REST_GRACE && !(ahead && (ahead.onMs - ms) <= C.AHEAD)) {
+      restViolation(r);
+      return;
+    }
+    if (ahead && (ahead.onMs - ms) <= C.AHEAD) {
+      status('조금 빨라요 — 다음 박에 누르세요', 'warn');
+      face('조금 빨라요', '다음 박에 다시');
+    }
+  }
+
+  function release() {
+    if (!S.pressed) return;
+    S.pressed = false;
+    var ms = nowMs();
+    stopTone();
+    var n = S.heldNote; S.heldNote = null;
+    if (n && n.onset && !n.hold) {
+      var held = ms - n.downMs;
+      var need = n.dur * S.beatMs;
+      if (n.dur <= C.TAP_MAX + 1e-6) n.hold = 'ok';
+      else if (held >= need * C.HOLD_OK) n.hold = 'ok';
+      else if (held >= need * C.HOLD_GOOD) n.hold = 'short';
+      else n.hold = 'miss';
+      resolveNote(n);
+    }
+    updateRing(ms);
+  }
+
+  function checkTimers(ms) {
+    var i, n;
+    for (i = 0; i < S.notes.length; i++) {
+      n = S.notes[i];
+      if (!n.onset && ms > n.onMs + C.GOOD) {
+        n.onset = 'miss'; n.hold = 'miss';
+        resolveNote(n, true);
+      }
+    }
+    for (i = 0; i < S.notes.length; i++) {
+      n = S.notes[i];
+      if (n.onset && n.onset !== 'miss' && !n.hold && ms >= n.endMs) {
+        n.hold = 'ok';
+        resolveNote(n);
+      }
+    }
+    var r = restAt(ms);
+    if (r && S.pressed && !S.restHit[r.i] && (ms - r.onMs) > C.REST_GRACE) {
+      restViolation(r);
+    }
+  }
+
+  /* ───────────── 화면 갱신 ───────────── */
+  function updateFoot() {
+    setText($('combo'), S.combo > 1 ? '🔥 ' + S.combo + ' 콤보' : '');
+    setText($('comboNum'), S.combo > 1 ? '🔥' + S.combo : '');
+  }
+
+  function updateStatus(ms) {
+    if (S.phase === 'count') {
+      status('4 · 3 · 2 · 1 — 손을 떼고 준비하세요', 'count');
+      face('준비', '곧 시작해요');
+      return;
+    }
+    var c = currentCell(ms);
+    if (!c) {
+      status('준비…', '');
+      face('준비', '곧 나옵니다');
+      return;
+    }
+    if (c.rest) {
+      if (S.pressed) {
+        status('쉼표예요! 손 떼세요', 'bad');
+        face('손 떼세요', '쉼표');
+      } else {
+        status('쉼표 — 손 떼고 쉬세요', 'rest');
+        face('쉬는 중', '쉼표');
+      }
+      return;
+    }
+    /* 음표 */
+    if (S.pressed && S.heldNote === c) {
+      var left = c.endMs - ms;
+      var next = S.cells[c.i + 1];
+      var enough = (ms - c.onMs) >= c.dur * S.beatMs * C.HOLD_OK;
+      if (left <= 300 && next && !next.rest) {
+        status('곧 끊고 다시!', 'warn');
+        face('유지!', '끊을 준비');
+      } else if (left <= 300 && next && next.rest) {
+        status('곧 손 떼세요', 'warn');
+        face('유지!', '곧 쉼표');
+      } else if (enough) {
+        status('좋아요 — 계속 누르고', 'hold');
+        face('유지!', '계속');
+      } else {
+        status('유지!', 'hold');
+        face('유지!', '계속 누르세요');
+      }
+      return;
+    }
+    if (S.pressed) {
+      status('새 음은 끊었다가 다시 누르세요', 'warn');
+      face('끊고!', '다시 누르세요');
+      return;
+    }
+    var dt = c.onMs - ms;
+    if (dt <= 600) {
+      status('누르세요!', 'go');
+      face('누르세요!', c.dur > C.TAP_MAX ? '길게' : '짧게');
+    } else {
+      status('준비…', '');
+      face('준비', '곧 나옵니다');
+    }
+  }
+
+  var RING_C = 2 * Math.PI * 88;
+  function updateRing(ms) {
+    var p = 0, cls = '';
+    if (S.pressed) {
+      var n = S.heldNote;
+      if (n && n.onset) {
+        p = clamp((ms - n.onMs) / Math.max(1, n.dur * S.beatMs), 0, 1);
+        cls = p >= C.HOLD_OK ? 'ok' : '';
+      } else {
+        p = 1; cls = 'bad';
+      }
+    }
+    var ring = $('ringFg');
+    ring.style.strokeDashoffset = String(RING_C * (1 - p));
+    var want = 'ringfg' + (cls ? ' ' + cls : '');
+    if (ring.getAttribute('class') !== want) ring.setAttribute('class', want);
+    var btn = $('bigBtn');
+    btn.classList.toggle('held', !!(S.pressed && S.heldNote));
+    btn.classList.toggle('bad', !!(S.pressed && !S.heldNote));
+  }
+
+  /* ───────────── 흐름 ───────────── */
+  function resetStats() {
+    S.combo = 0; S.maxCombo = 0; S.points = 0;
+    S.perfect = 0; S.good = 0; S.miss = 0;
+    S.restHit = {};
+    S.curHi = -1;
+    updateFoot();
+  }
+
+  function startSong() {
+    var song = SONGS[S.songIx];
+    if (!song) return;
+    $('result').hidden = true;
+    buildSong();
+    resetStats();
+    S.ignoreUntilUp = false;
+    S.pressed = false;
+    S.heldNote = null;
+    S.countShown = -1;
+    S.winStart = 0;
+    S.phase = 'count';
+    CH.pulse = ''; CH.base = 'idle'; CH.until = 0;
+    setFace('idle');
+    layoutScore(true);
+    highlight(-1);
+    updateFoot();
+
+    var beatSec = 60 / S.bpm;
+    unlockAudio();
+    if (S.test) {
+      S.clockAudio = false;
+      S.vt = 0;
+      S.startAbs = 4 * beatSec;
+      S.timeOffset = 0;
+    } else {
+      S.clockAudio = audioLive();
+      var nowAbs = S.clockAudio ? AC.currentTime : performance.now() / 1000;
+      S.startAbs = nowAbs + 0.35 + 4 * beatSec;
+      S.timeOffset = 0;
+      if (S.clockAudio) {
+        var beats = 4 + song.measures.length * 4;
+        for (var k = 0; k < beats; k++) clickAt(nowAbs + 0.35 + k * beatSec, k % 4 === 0);
+      }
+    }
+    $('countIn').hidden = false;
+    $('bigBtn').classList.remove('tapstart');
+    void $('bigBtn').offsetWidth;
+    $('bigBtn').classList.add('tapstart');
+    tick();
+    loopStart();
+  }
+
+  function loopStart() {
+    cancelAnimationFrame(S.raf);
+    if (S.test) return;
+    S.raf = requestAnimationFrame(loop);
+  }
+  function loop() {
+    if (S.test) return;
+    if (S.phase === 'idle' || S.phase === 'done') return;
+    tick();
+    S.raf = requestAnimationFrame(loop);
+  }
+
+  function tick() {
+    if (S.phase !== 'count' && S.phase !== 'play') return;
+    var ms = nowMs();
+    if (S.phase === 'count') {
+      if (ms < 0) {
+        var n = clamp(Math.ceil(-ms / S.beatMs), 1, 4);
+        if (n !== S.countShown) {
+          S.countShown = n;
+          var el = $('countN');
+          el.textContent = n;
+          el.style.animation = 'none';
+          void el.offsetWidth;
+          el.style.animation = '';
+          var ch = $('char');
+          ch.classList.remove('nod');
+          void ch.offsetWidth;
+          ch.classList.add('nod');
+          setTimeout(function () { ch.classList.remove('nod'); }, 320);
+        }
+        updateStatus(ms);
+        updateRing(ms);
+        updateBeats(ms);
+        updateChar(ms);
+        return;
+      }
+      S.phase = 'play';
+      $('countIn').hidden = true;
+      S.countShown = -1;
+    }
+    checkTimers(ms);
+    updateStatus(ms);
+    updateRing(ms);
+    updateChar(ms);
+    updateBeats(ms);
+
+    var cur = currentCell(ms);
+    var mi = cur ? cur.m : 0;
+    var want = clamp(mi, 0, S.systems.length - S.nShow);
+    if (want !== S.winStart) { S.winStart = want; layoutScore(); }
+    highlight(cur ? cur.i : -1);
+
+    if (ms > S.totalMs + C.TAIL) finish();
+  }
+
+  function finish() {
+    if (S.phase === 'done') return;
+    S.phase = 'done';
+    cancelAnimationFrame(S.raf);
+    stopTone(true);
+    S.pressed = false;
+    S.heldNote = null;
+    S.ignoreUntilUp = false;
+    updateRing(nowMs());
+    $('countIn').hidden = true;
+
+    S.notes.forEach(function (n) {
+      if (!n.q) {
+        if (!n.onset) { n.onset = 'miss'; n.hold = 'miss'; }
+        else if (!n.hold) { n.hold = 'ok'; }
+        S.quiet = true;
+        resolveNote(n);
+        S.quiet = false;
+      }
+    });
+
+    var notes = S.notes.length;
+    var onsetOk = 0, needHold = 0, holdOk = 0;
+    var wsum = 0;
+    S.notes.forEach(function (n) {
+      if (n.onset !== 'miss') onsetOk++;
+      if (n.dur > C.TAP_MAX + 1e-6) { needHold++; if (n.hold === 'ok') holdOk++; }
+      wsum += (n.q === 'perfect') ? 1 : (n.q === 'good' ? 0.6 : 0);
+    });
+    var restN = S.rests.length;
+    var violated = 0;
+    S.rests.forEach(function (r) { if (S.restHit[r.i]) violated++; });
+    var restOk = restN - violated;
+    var acc = notes ? Math.round(100 * wsum / notes) : 0;
+    acc = Math.max(0, Math.min(100, acc - 6 * violated));
+
+    var msg = acc >= 90 ? '훌륭해요! 숨이 딱 맞았어요.'
+      : acc >= 70 ? '좋아요! 조금만 더 길게 이어 보세요.'
+        : acc >= 40 ? '잘하고 있어요 — 한 번 더 해 봐요.'
+          : '천천히, 한 음씩 다시 해 봐요.';
+
+    var onsetRate = notes ? onsetOk / notes : 0;
+    var holdRate = needHold ? holdOk / needHold : 1;
+    var restRate = restN ? restOk / restN : 1;
+    var stars = (acc >= 90 && restRate >= .8) ? 3 : (acc >= 65 ? 2 : 1);
+    var sh = '';
+    for (var si = 0; si < 3; si++) sh += '<span class="' + (si < stars ? 'st' : '') + '">' + (si < stars ? '★' : '☆') + '</span>';
+
+    setText($('resAcc'), String(acc));
+    setText($('resMsg'), msg);
+    setText($('resOnset'), onsetOk + '/' + notes);
+    setText($('resHold'), holdOk + '/' + needHold);
+    setText($('resRest'), restOk + '/' + restN);
+    $('resStars').innerHTML = sh;
+    $('resStars').setAttribute('aria-label', '별 ' + stars + '개');
+    setText($('resWord'), coachLine(acc, onsetRate, holdRate, restRate, violated));
+    setText($('resLine'), 'PERFECT ' + S.perfect + ' · GOOD ' + S.good + ' · MISS ' + S.miss + ' · 최고 콤보 ' + S.maxCombo);
+    var rc = $('resChar');
+    if (rc) {
+      var src = $('char');
+      rc.innerHTML = src ? src.innerHTML : '';
+      rc.setAttribute('data-face', 'cheer');
+    }
+    $('result').hidden = false;
+    status(msg, acc >= 70 ? 'hold' : '');
+    face('끝!', '다시 하려면 누르세요');
+    setFace('cheer');
+    CH.base = 'cheer'; CH.pulse = 'cheer'; CH.until = Date.now() + 60000;
+    if (acc >= 35) confetti(acc >= 85 ? 56 : (acc >= 60 ? 44 : 30));
+    bubble(acc >= 90 ? '완벽해요! 🎉' : acc >= 65 ? '잘했어요! 👏' : '한 번 더 해 봐요 💪', 2600);
+  }
+
+  /* 오늘의 연주 한마디 — 실제 기록으로 */
+  function coachLine(acc, onsetRate, holdRate, restRate, violated) {
+    if (onsetRate >= 0.85 && holdRate >= 0.85 && restRate >= 0.85) return '🎷 완벽한 색소폰 호흡이에요! 오늘은 이 곡을 다 이뤘어요.';
+    if (holdRate < 0.65 && onsetRate >= 0.7) return '👏 박자 시작은 칼같아요! 긴 음을 조금만 더 붙잡아 볼까요?';
+    if (restRate < 0.7) return '🤫 쉼표에서 손 떼는 것만 더 익히면 최고예요. 쉼표도 박자예요!';
+    if (onsetRate < 0.6) return '🎯 누르는 순간이 조금 흔들렸어요. 메트로놈 “하나”에 딱 맞춰 보세요.';
+    if (acc >= 70) return '💪 길게-짧게가 살아나고 있어요. 한 번 더 해 볼까요?';
+    return '🌱 한 음씩 천천히 — 쉼표에서 손 떼는 것부터 익혀 봐요.';
+  }
+
+  function goIdle() {
+    S.phase = 'idle';
+    cancelAnimationFrame(S.raf);
+    stopTone(true);
+    S.pressed = false; S.heldNote = null; S.ignoreUntilUp = false;
+    $('result').hidden = true;
+    $('countIn').hidden = true;
+    resetStats();
+    buildSong();
+    layoutScore(true);
+    highlight(-1);
+    updateRing(0);
+    var song = SONGS[S.songIx];
+    status(song ? song.hint : '', '');
+    face('시작', '눌렀다 떼면 4박 뒤 시작');
+    CH.pulse = ''; CH.base = 'idle'; CH.until = 0;
+    setFace('idle');
+    var b = $('bubble');
+    if (b) { b.classList.remove('show'); b.hidden = true; }
+    clearTimeout(CH.bt1); clearTimeout(CH.bt2);
+    updateBeats(-1e9);
+  }
+
+  /* ───────────── 고르기 · 설정 ───────────── */
+  function paint() {
+    var row = $('songRow');
+    var html = '';
+    SONGS.forEach(function (s, i) {
+      html += '<button class="songchip' + (i === S.songIx ? ' on' : '') + '" type="button" data-song="' + i +
+        '" aria-pressed="' + (i === S.songIx ? 'true' : 'false') + '"><b>' + s.badge + '</b><span>' + s.name + '</span></button>';
+    });
+    row.innerHTML = html;
+    var song = SONGS[S.songIx];
+    if (song) {
+      $('scoreCap').innerHTML = '<b>' + song.badge + ' · ' + song.name + '</b><span>' + song.sub + '</span>';
+    }
+    document.querySelectorAll('.segbtn').forEach(function (b) {
+      var on = +b.getAttribute('data-bpm') === S.bpm;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    var sb = $('soundBtn');
+    sb.textContent = S.sound ? '🔊 소리' : '🔇 꺼짐';
+    sb.setAttribute('aria-pressed', S.sound ? 'true' : 'false');
+  }
+
+  function selectSong(i) {
+    if (i === S.songIx) { if (S.phase !== 'idle') goIdle(); return; }
+    S.songIx = i;
+    paint();
+    goIdle();
+  }
+  function setBpm(v) {
+    if (v === S.bpm) return;
+    S.bpm = v;
+    paint();
+    goIdle();
+  }
+  function setSound(on) {
+    S.sound = on;
+    if (!on) stopTone(true);
+    paint();
+  }
+
+  /* ───────────── 이벤트 ───────────── */
+  $('songRow').addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('.songchip') : null;
+    if (!b) return;
+    unlockAudio();
+    selectSong(+b.getAttribute('data-song'));
+  });
+  document.querySelectorAll('.segbtn').forEach(function (b) {
+    b.addEventListener('click', function () { unlockAudio(); setBpm(+b.getAttribute('data-bpm')); });
+  });
+  $('soundBtn').addEventListener('click', function () {
+    unlockAudio();
+    setSound(!S.sound);
+    if (S.sound) { ensureAudio(); clickAt(AC && AC.currentTime ? AC.currentTime : 0, true); }
+  });
+
+  var bigBtn = $('bigBtn');
+  bigBtn.addEventListener('pointerdown', function (e) {
+    e.preventDefault();
+    try { bigBtn.setPointerCapture(e.pointerId); } catch (err) {}
+    unlockAudio();
+    if (S.phase === 'idle' || S.phase === 'done') {
+      startSong();
+      S.ignoreUntilUp = true;
+      return;
+    }
+    if (S.ignoreUntilUp) return;
+    press();
+  });
+  function up() {
+    if (S.ignoreUntilUp) { S.ignoreUntilUp = false; S.pressed = false; return; }
+    release();
+  }
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', function () {
+    if (S.ignoreUntilUp) { S.ignoreUntilUp = false; S.pressed = false; return; }
+    release();
+  });
+  bigBtn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.code !== 'Space' && e.key !== ' ') return;
+    e.preventDefault();
+    if (e.repeat) return;
+    unlockAudio();
+    if (S.phase === 'idle' || S.phase === 'done') { startSong(); S.ignoreUntilUp = true; return; }
+    if (S.ignoreUntilUp) return;
+    press();
+  });
+  document.addEventListener('keyup', function (e) {
+    if (e.code !== 'Space' && e.key !== ' ') return;
+    e.preventDefault();
+    up();
+  });
+
+  $('resAgain').addEventListener('click', function () { unlockAudio(); startSong(); });
+  $('resClose').addEventListener('click', function () { goIdle(); });
+
+  var rz = 0;
+  window.addEventListener('resize', function () {
+    clearTimeout(rz);
+    rz = setTimeout(function () { layoutScore(false); }, 90);
+  });
+  window.addEventListener('orientationchange', function () {
+    setTimeout(function () { layoutScore(false); }, 220);
+  });
+
+  /* ───────────── 시작 ───────────── */
+  var rn = $('ringNeed');
+  rn.style.strokeDasharray = '3 ' + RING_C.toFixed(2);
+  rn.style.strokeDashoffset = String(-RING_C * C.HOLD_OK);
+  $('ringFg').style.strokeDasharray = RING_C.toFixed(2);
+  $('ringFg').style.strokeDashoffset = String(RING_C);
+
+  buildSong();
+  paint();
+  goIdle();
+  layoutScore(true);
+
+  /* ───────────── 검사용 훅 ───────────── */
+  window.__btn = {
+    songs: function () {
+      return SONGS.map(function (s, i) {
+        return { i: i, id: s.id, badge: s.badge, name: s.name, sub: s.sub, type: s.type || 'rhythm', beats: s.measures.length * 4 };
+      });
+    },
+    test: function (on) { S.test = !!on; if (on) cancelAnimationFrame(S.raf); },
+    select: selectSong,
+    bpm: setBpm,
+    sound: setSound,
+    start: startSong,
+    advance: function (ms) {
+      if (!S.test) throw new Error('test mode only');
+      S.vt += ms / 1000;
+      tick();
+    },
+    press: press,
+    release: release,
+    finish: finish,
+    idle: goIdle,
+    now: nowMs,
+    state: function () {
+      return {
+        phase: S.phase, songIx: S.songIx, bpm: S.bpm,
+        combo: S.combo, maxCombo: S.maxCombo, points: S.points,
+        perfect: S.perfect, good: S.good, miss: S.miss, pressed: S.pressed,
+        status: $('status').textContent, face: $('face').textContent,
+        notes: S.notes.map(function (n) {
+          return { i: n.i, on: Math.round(n.onMs), end: Math.round(n.endMs), dur: n.dur, onset: n.onset, hold: n.hold, q: n.q };
+        }),
+        rests: S.rests.map(function (r) {
+          return { i: r.i, on: Math.round(r.onMs), end: Math.round(r.endMs), hit: !!S.restHit[r.i] };
+        }),
+        systems: S.systems.length, winStart: S.winStart, nShow: S.nShow,
+        svgs: document.querySelectorAll('#scoreInner svg').length,
+        faceKind: $('char').getAttribute('data-face'),
+        bubble: $('bubble').hidden ? '' : $('bubble').textContent,
+        fx: document.querySelectorAll('#fxLayer .pfx').length,
+        confetti: document.querySelectorAll('#confetti i').length,
+        resStars: $('resStars').textContent,
+        resWord: $('resWord').textContent,
+        result: $('result').hidden ? null : {
+          acc: $('resAcc').textContent, onset: $('resOnset').textContent,
+          hold: $('resHold').textContent, rest: $('resRest').textContent,
+          msg: $('resMsg').textContent
+        }
+      };
+    }
+  };
+})();
