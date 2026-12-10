@@ -401,11 +401,16 @@
 
   /* 보기 카드 — 음표가 서로 부딪히지 않는 가장 좁은 viewBox(가장 큰 악보)를 찾는다 */
   function optionSvg(ti) {
-    var vbW = 185, out = null;
+    var vbW = 185;
     while (vbW <= 620) {
       var o = sysSvg({ cells: ti._cells, first: true, measures: ti.measures.length, measureNo: 1, index0: 0 },
         ti, { type: 'rhythm', wide: false, vbW: vbW, noNum: true });
-      if (!o.tight) return o.svg;
+      if (!o.tight) {
+        /* 마지막 음표와 겹세로줄 사이에 숨 쉴 틈을 조금 더 준다 */
+        vbW = Math.round(vbW * 1.09);
+        return sysSvg({ cells: ti._cells, first: true, measures: ti.measures.length, measureNo: 1, index0: 0 },
+          ti, { type: 'rhythm', wide: false, vbW: vbW, noNum: true }).svg;
+      }
       vbW = Math.round(vbW * 1.05);
     }
     return sysSvg({ cells: ti._cells, first: true, measures: ti.measures.length, measureNo: 1, index0: 0 },
@@ -546,6 +551,7 @@
   }
 
   function startTapRound(no) {
+    G.mode = 'tap';
     T.songs = chooseTapItems(no);
     T.songIx = 0;
     T.score = 0; T.combo = 0; T.maxCombo = 0;
