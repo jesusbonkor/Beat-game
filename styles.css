@@ -177,7 +177,7 @@ b{font-weight:900}
   font-size:12.5px;font-weight:800;color:#8a4a08;background:#fff6e6;border:2px dashed #f0c98a;
   border-radius:10px;padding:5px 9px;text-align:center;line-height:1.35;word-break:keep-all;
 }
-.opts{display:flex;flex-direction:column;gap:7px}
+.opts{display:flex;flex-direction:column;gap:9px;margin:auto 0}
 .opt{
   position:relative;display:flex;align-items:center;gap:6px;width:100%;text-align:left;
   background:#fff;border:3px solid #dbe9f8;border-radius:14px;padding:5px 7px 5px 5px;
@@ -194,7 +194,7 @@ b{font-weight:900}
 .opt.wrong{border-color:#e05a4a;background:#fdf1ef}
 .opt.dim{opacity:.55}
 .opt.pick{box-shadow:0 0 0 3px rgba(31,95,216,.25)}
-.qzfoot{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:auto}
+.qzfoot{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:8px}
 .qzhint{font-size:11.5px;font-weight:800;color:var(--muted);line-height:1.3;word-break:keep-all;flex:1 1 auto}
 .qzfb{
   font-size:12.5px;font-weight:800;line-height:1.4;border-radius:10px;padding:6px 9px;word-break:keep-all;
@@ -380,7 +380,7 @@ b{font-weight:900}
   .btn.big{min-height:40px;font-size:15px;padding:8px}
   .qzwrap{padding:5px 7px;gap:4px}
   .qzask{font-size:12px}
-  .opts{flex-direction:row;gap:5px}
+  .opts{flex-direction:row;gap:5px;margin:0}
   .opt{flex-direction:column;align-items:stretch;padding:3px;gap:2px}
   .optno{width:20px;height:20px;font-size:11px}
   .tapwrap{padding:3px 5px}
