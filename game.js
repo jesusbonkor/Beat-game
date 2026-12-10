@@ -875,7 +875,7 @@
     var bestEl = $('rsBest');
     if (total >= prevBest && prevBest > 0) bestEl.textContent = '🎉 내 최고 점수 갱신! (' + prevBest + '점 → ' + total + '점)';
     else if (prevBest > 0) bestEl.textContent = '내 최고 점수 ' + prevBest + '점';
-    else bestEl.textContent = '첫 도전 완료! 별 ' + starsText(stars);
+    else bestEl.textContent = '첫 도전 완료! 최고 ' + total + '점으로 저장했어요';
     bestEl.className = 'resbest' + (prevBest > 0 && total < prevBest ? ' none' : '');
     var nextNo = no + 1 <= LESSONS.length ? no + 1 : 0;
     $('rsNext').hidden = !nextNo;
