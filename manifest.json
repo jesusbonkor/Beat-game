@@ -1,0 +1,17 @@
+{
+  "name": "박자에 원수갚기 · 스테이지 리듬 게임",
+  "short_name": "박자 게임",
+  "description": "『박자에 원수갚기』 1~21과를 리듬 퀴즈와 북 두드리기로 익히며 별을 모으는 스테이지 게임",
+  "lang": "ko",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#e8f4ff",
+  "theme_color": "#e8f4ff",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-1024.png", "sizes": "1024x1024", "type": "image/png", "purpose": "maskable" }
+  ]
+}

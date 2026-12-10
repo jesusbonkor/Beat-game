@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>박자에 원수갚기 · 스테이지 리듬 게임</title>
+<meta name="description" content="『박자에 원수갚기』 1~21과를 게임으로! 들리는 리듬을 맞히는 퀴즈와 메트로놈에 맞춰 두드리는 리듬 연주로 별을 모으는 스테이지 게임.">
+<meta name="theme-color" content="#e8f4ff">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="박자 게임">
+<link rel="stylesheet" href="styles.css?v=20261211a">
+</head>
+<body>
+
+<!-- ══════════════ ① 스테이지 맵 ══════════════ -->
+<section class="screen" id="scrMap" aria-label="스테이지 목록">
+  <header class="topbar">
+    <div class="titlerow">
+      <h1>🏆 박자에 원수갚기</h1>
+      <div class="totalstars" id="totalStars"><span>★</span> 0<small>/63</small></div>
+    </div>
+    <div class="setrow">
+      <div class="seg" role="group" aria-label="속도 고르기">
+        <span class="seglbl">빠르기</span>
+        <button class="segbtn" data-bpm="60" type="button">60</button>
+        <button class="segbtn" data-bpm="72" type="button">72</button>
+        <button class="segbtn" data-bpm="84" type="button">84</button>
+      </div>
+      <button class="sndbtn" id="soundBtn" type="button" aria-pressed="true">🔊 소리</button>
+    </div>
+  </header>
+  <div class="mapbody" id="mapBody"></div>
+  <footer class="mapfoot">
+    <p>과를 누르면 <b>퀴즈 → 두드리기</b> 순서로 시작해요. 원하는 과를 바로 골라도 됩니다.</p>
+    <button class="linkbtn" id="resetBtn" type="button">기록 지우기</button>
+  </footer>
+</section>
+
+<!-- ══════════════ ② 과 시작 ══════════════ -->
+<section class="screen" id="scrStart" hidden aria-label="과 시작">
+  <header class="hbar">
+    <button class="hbtn" id="stBack" type="button" aria-label="목록으로">◀</button>
+    <div class="hmid"><b id="stHead">1과</b><span id="stPart">제1부</span></div>
+    <div class="hright" id="stStars">☆☆☆</div>
+  </header>
+  <div class="startwrap">
+    <div class="startcard">
+      <p class="partchip" id="stChip">제1부 · 박자의 기초</p>
+      <h2 id="stTitle">한 박 익히기</h2>
+      <p class="stsub" id="stSub">4분음표 · 4분쉼표</p>
+      <ol class="rules">
+        <li><span class="ric">🎯</span><span><b>리듬 퀴즈</b> — 들려주는 리듬과 같은 악보를 골라요 (3문제)</span></li>
+        <li><span class="ric">🥁</span><span><b>리듬 두드리기</b> — 4박을 센 뒤 메트로놈에 맞춰 커다란 북을 두드려요 (2곡)</span></li>
+        <li><span class="ric">🏆</span><span><b>별 모으기</b> — 잘할수록 별이 3개까지 쌓여요</span></li>
+      </ol>
+      <div class="bestline" id="stBest"></div>
+      <button class="btn primary big" id="stGo" type="button">게임 시작 ▶</button>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ ③ 라운드 1 · 리듬 퀴즈 ══════════════ -->
+<section class="screen" id="scrQuiz" hidden aria-label="리듬 퀴즈">
+  <header class="hbar">
+    <button class="hbtn" id="qzBack" type="button" aria-label="그만두기">◀</button>
+    <div class="hmid"><b id="qzHead">1과 · 리듬 퀴즈</b><span id="qzProg">1 / 3</span></div>
+    <div class="hright score" id="qzScore">0점</div>
+  </header>
+  <div class="qzwrap">
+    <p class="qzask">🔊 들리는 리듬과 <b>같은 악보</b>를 고르세요</p>
+    <div class="qzbtns">
+      <button class="playbtn" id="qzPlay" type="button">▶ 다시 듣기</button>
+      <button class="minibtn" id="qzSay" type="button" aria-pressed="false">구음 보기</button>
+    </div>
+    <p class="saybox" id="qzSayBox" hidden></p>
+    <div class="opts" id="qzOpts"></div>
+    <div class="qzfoot" id="qzFoot">
+      <span class="qzhint" id="qzHint">보기를 누르면 바로 채점해요</span>
+      <button class="btn primary" id="qzNext" type="button" hidden>다음 ▶</button>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ ④ 라운드 2 · 리듬 두드리기 ══════════════ -->
+<section class="screen" id="scrTap" hidden aria-label="리듬 두드리기">
+  <header class="hbar slim">
+    <button class="hbtn" id="tpBack" type="button" aria-label="그만두기">◀</button>
+    <div class="hmid"><b id="tpHead">1과 · 두드리기</b><span id="tpSong">1 / 2곡</span></div>
+    <div class="hright score" id="tpScore">0</div>
+  </header>
+  <div class="tapwrap">
+    <div class="scorebox" id="tpScoreBox">
+      <div class="scoreinner" id="tpScoreInner"></div>
+      <div class="countin" id="tpCount" hidden><span id="tpCountN">4</span></div>
+      <div class="popjudge" id="tpPop" aria-live="polite"></div>
+    </div>
+    <div class="beatdots" id="tpBeats" aria-hidden="true">
+      <i></i><i></i><i></i><i></i>
+    </div>
+    <div class="padarea">
+      <div class="comboline"><span id="tpCombo"></span><span class="judgetag" id="tpJudge">준비…</span></div>
+      <button class="pad" id="tpPad" type="button">
+        <span class="padface">🥁 두드리기</span>
+        <span class="padkey">스페이스바도 돼요</span>
+      </button>
+    </div>
+  </div>
+</section>
+
+<!-- ══════════════ ⑤ 결과 ══════════════ -->
+<section class="screen" id="scrResult" hidden aria-label="결과">
+  <div class="reswrap">
+    <div class="rescard">
+      <p class="reshead" id="rsHead">1과 클리어!</p>
+      <div class="resstars" id="rsStars" aria-label="별점">★☆☆</div>
+      <p class="restitle" id="rsTitle">한 박 익히기</p>
+      <div class="resgrid">
+        <div class="rcell"><span>총점</span><b id="rsScore">0</b></div>
+        <div class="rcell"><span>정확도</span><b id="rsAcc">0%</b></div>
+        <div class="rcell"><span>PERFECT</span><b id="rsPerfect">0</b></div>
+        <div class="rcell"><span>GOOD</span><b id="rsGood">0</b></div>
+        <div class="rcell"><span>MISS</span><b id="rsMiss">0</b></div>
+        <div class="rcell"><span>최대 콤보</span><b id="rsCombo">0</b></div>
+      </div>
+      <p class="resquiz" id="rsQuiz">퀴즈 3/3 정답</p>
+      <p class="resbest" id="rsBest"></p>
+      <div class="resbtns">
+        <button class="btn primary" id="rsRetry" type="button">다시 도전</button>
+        <button class="btn" id="rsNext" type="button">다음 과 가기 ▶</button>
+        <button class="btn ghost" id="rsMap" type="button">스테이지 목록</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script src="data.js?v=20261211a"></script>
+<script src="score.js?v=20261211a"></script>
+<script src="game.js?v=20261211a"></script>
+</body>
+</html>
