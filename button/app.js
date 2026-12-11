@@ -9,19 +9,34 @@
 
   var SONGS = window.BUTTON_SONGS || [];
 
-  /* 판정 기준 — 시니어 학습자에게 넉넉하게 */
+  /* 판정 기준 — 시니어 학습자에게 넉넉하게
+     길이 유지(Hold)는 음 길이에 따라 두 가지로 나눈다.
+     · 1박(4분음표) 이하 — 박자에 맞춰 '톡~꾹' 누르는 것이 자연스러우므로
+       30%만 눌러도 완주, 진행 링은 35%에서 꽉 찬다.
+     · 2박 이상 긴 음 — '꾹 누르고 쉼표에서 떼기'가 취지이므로 55%에서 완주.
+     이렇게 하면 60BPM 4분음표를 300~500ms 눌러 떼도 '짧았어요'가 뜨지 않는다. */
   var C = {
     PERFECT: 180,     /* 시작 ±180ms  → PERFECT (60BPM 1박 1000ms 기준 ±18%) */
     GOOD: 280,        /* 시작 ±280ms  → GOOD (±28%) — 안드로이드 터치·오디오 지연 몫 */
-    HOLD_FULL: 0.60,  /* 음 길이의 60%에서 진행 링이 한 바퀴 꽉 찬다 = 완주 */
+    TAP_DUR: 1.0,     /* 여기까지를 '짧은 음'(4분음표·8분음표)으로 본다 */
+    TAP_FULL: 0.35,   /* 짧은 음: 음 길이의 35%에서 링이 한 바퀴 꽉 참 = 완주 */
+    TAP_OK: 0.30,     /* 짧은 음: 30%(60BPM 4분음표 = 300ms)만 눌러도 완주 */
+    TAP_SHORT: 0.10,  /* 짧은 음: 10~30% → 짧았어요, 그 아래는 MISS */
+    LONG_FULL: 0.55,  /* 긴 음(2·3·4박): 55%에서 링이 꽉 참 = 완주 */
+    LONG_OK: 0.55,    /* 긴 음: 55% 이상 누르면 길이 유지 성공 */
+    LONG_SHORT: 0.30, /* 긴 음: 30~55% → 짧았어요, 그 아래는 MISS */
     HOLD_EPS: 0.002,  /* 링 꽉 참 판정의 틈 — 손끝 오차(1~2ms)는 꽉 찬 것으로 */
-    HOLD_OK: 0.60,    /* 음 길이의 60% 이상 누르면 길이 유지 성공 */
-    HOLD_GOOD: 0.40,  /* 40~60% → 짧았어요(GOOD) */
     TAP_MAX: 0.5,     /* 반 박 이하(8분음표)는 톡 눌러도 인정 */
     REST_GRACE: 200,  /* 쉼표가 시작된 뒤 이만큼은 늦게 떼어도 봐 준다 */
     AHEAD: 450,       /* 음표보다 이만큼 먼저 누르면 '조금 빨라요' */
     TAIL: 600         /* 곡 끝 여유 */
   };
+
+  /* 음 길이에 따른 완주 기준 */
+  function isTapNote(n) { return n.dur <= C.TAP_DUR + 1e-6; }
+  function holdFull(n) { return isTapNote(n) ? C.TAP_FULL : C.LONG_FULL; }
+  function holdOkAt(n) { return isTapNote(n) ? C.TAP_OK : C.LONG_OK; }
+  function holdShortAt(n) { return isTapNote(n) ? C.TAP_SHORT : C.LONG_SHORT; }
 
   var S = {
     songIx: 0, bpm: 60, sound: true,
@@ -31,7 +46,7 @@
     startAbs: 0, timeOffset: 0,
     clickTotal: 0, clickNext: 0, ignoreUntil: 0,
     vt: 0, test: false, raf: 0,
-    pressed: false, downMs: 0, heldNote: null, ignoreUntilUp: false,
+    pressed: false, downMs: 0, heldNote: null, ignoreUntilUp: false, cancelPending: false,
     ringKeep: -1, lastUpMs: -1e9,
     combo: 0, maxCombo: 0, points: 0,
     perfect: 0, good: 0, miss: 0,
@@ -95,7 +110,7 @@
     primeAudio(a);
   }
 
-  /* 완주(60%) 알림음 — 부드러운 두 음 */
+  /* 완주 알림음(링이 꽉 차는 순간) — 부드러운 두 음 */
   function okTick() {
     if (!S.sound) return;
     var a = ensureAudio(); if (!a) return;
@@ -560,6 +575,8 @@
       beginPlay();
     }
     if (S.phase !== 'play') return;
+    /* 브라우저가 앞 손가락을 가져가(pointercancel) 눌림이 남아 있으면 새 누름으로 넘긴다 */
+    if (S.pressed && S.cancelPending) { S.pressed = false; S.heldNote = null; S.cancelPending = false; stopTone(true); }
     if (S.pressed) return;
     var ms = nowMs();
     S.pressed = true; S.downMs = ms;
@@ -597,9 +614,25 @@
     return clamp((ms - n.onMs) / Math.max(1, n.dur * S.beatMs), 0, 1);
   }
 
+  /* 브라우저가 제스처로 포인터를 가져간 경우 — 손을 뗀 것이 아니므로
+     '짧았어요'로 채점하지 않고, 음표가 끝날 때까지 유지한 것으로 본다.
+     음표 끝(checkTimers)에서 조용히 눌림을 푼다. */
+  function cancelHold() {
+    if (!S.pressed) return;
+    if (!S.heldNote) {
+      S.pressed = false;
+      S.cancelPending = false;
+      stopTone(true);
+      return;
+    }
+    S.cancelPending = true;
+    status('손가락은 그대로 — 끝까지 누르세요', 'hold');
+  }
+
   function release() {
     if (!S.pressed) return;
     S.pressed = false;
+    S.cancelPending = false;
     var ms = nowMs();
     stopTone();
     var n = S.heldNote; S.heldNote = null;
@@ -612,8 +645,8 @@
       if (n.dur <= C.TAP_MAX + 1e-6) n.hold = 'ok';
       /* 링이 꽉 찬 것으로 보는 0.2% 틈(HOLD_EPS)은 완주로 인정 —
          "OK! 떼셔도 돼요"가 뜬 순간에 떼었는데 '짧았어요'가 되지 않게 */
-      else if (got >= C.HOLD_OK - C.HOLD_EPS) n.hold = 'ok';
-      else if (got >= C.HOLD_GOOD) n.hold = 'short';
+      else if (got >= holdOkAt(n) - C.HOLD_EPS) n.hold = 'ok';
+      else if (got >= holdShortAt(n)) n.hold = 'short';
       else n.hold = 'miss';
       resolveNote(n);
       /* 완주한 음은 링이 꽉 찬 금빛 그대로 잠깐 남아 "다 채웠다"를 보여 준다 */
@@ -641,6 +674,17 @@
     var r = restAt(ms);
     if (r && S.pressed && !S.restHit[r.i] && (ms - r.onMs) > C.REST_GRACE) {
       restViolation(r);
+    }
+    /* 제스처로 포인터를 잃은 뒤 음표가 끝나면 조용히 눌림을 푼다 */
+    if (S.cancelPending) {
+      var hn = S.heldNote;
+      if (!S.pressed || !hn || ms >= hn.endMs + 40) {
+        S.cancelPending = false;
+        S.pressed = false;
+        S.heldNote = null;
+        POINTER = null;
+        stopTone(true);
+      }
     }
   }
 
@@ -679,13 +723,14 @@
       var f = covered(c, ms);
       var left = c.endMs - ms;
       var next = S.cells[c.i + 1];
-      if (f >= C.HOLD_FULL - C.HOLD_EPS) {
-        /* 60% — 여기서 한 바퀴 다 찼다. 이제 떼어도 100% 완주 */
+      var fullAt = holdFull(c);
+      if (f >= fullAt - C.HOLD_EPS) {
+        /* 링이 한 바퀴 다 찼다 — 이제 떼어도 100% 완주 */
         status('OK! 떼셔도 돼요', 'ok');
         face('OK!', left <= 220
           ? (next && next.rest ? '지금 떼고 쉬세요' : (next ? '지금 떼고 다시' : '지금 떼세요'))
           : (next && next.rest ? '떼고 쉬면 돼요' : (next ? '떼고 다시 누르기' : '이제 떼세요')));
-      } else if (f >= C.HOLD_OK) {
+      } else if (f >= holdOkAt(c)) {
         status('거의 다 왔어요!', 'hold');
         face('유지!', '조금만 더');
       } else {
@@ -723,7 +768,7 @@
 
   var RING_C = 2 * Math.PI * 88;
 
-  /* 60%에 닿는 순간 — 링이 꽉 차고 금빛으로 반짝이며 'OK' 소리 */
+  /* 링이 꽉 차는 순간 — 금빛으로 반짝이며 "OK" 소리 */
   function holdDone() {
     okTick();
   }
@@ -733,9 +778,10 @@
       var n = S.heldNote;
       if (n && n.onset) {
         var f = covered(n, ms);
-        p = clamp(f / C.HOLD_FULL, 0, 1);   /* 음표 60%에서 한 바퀴 꽉 */
-        if (f >= C.HOLD_OK) cls = ' ok';
-        if (f >= C.HOLD_FULL - C.HOLD_EPS) {
+        var fullAt = holdFull(n);
+        p = clamp(f / fullAt, 0, 1);        /* 짧은 음 35% · 긴 음 55%에서 한 바퀴 꽉 */
+        if (f >= holdOkAt(n)) cls = ' ok';
+        if (f >= fullAt - C.HOLD_EPS) {
           cls += ' full'; full = true;
           if (!n.full) { n.full = true; holdDone(); }
         }
@@ -773,6 +819,7 @@
     S.ignoreUntilUp = false;
     S.pressed = false;
     S.heldNote = null;
+    S.cancelPending = false;
     S.ringKeep = -1;
     S.countShown = -1;
     S.winStart = 0;
@@ -868,6 +915,7 @@
     S.pressed = false;
     S.heldNote = null;
     S.ignoreUntilUp = false;
+    S.cancelPending = false;
     updateRing(nowMs());
     $('countIn').hidden = true;
 
@@ -946,7 +994,7 @@
     S.phase = 'idle';
     cancelAnimationFrame(S.raf);
     stopTone(true);
-    S.pressed = false; S.heldNote = null; S.ignoreUntilUp = false;
+    S.pressed = false; S.heldNote = null; S.ignoreUntilUp = false; S.cancelPending = false;
     S.ringKeep = -1;
     S.clickTotal = 0; S.clickNext = 0;
     $('result').hidden = true;
@@ -1025,7 +1073,13 @@
   });
 
   var bigBtn = $('bigBtn');
+  /* 지금 누르고 있는 손가락(pointerId) 하나만 따른다.
+     둘째 손가락·손바닥이 버튼에 닿았다 떨어져도 그 '떨어짐'이 손 뗌으로 잡혀
+     '짧았어요'가 되는 일이 없게 한다. */
+  var POINTER = null;
   bigBtn.addEventListener('pointerdown', function (e) {
+    if (POINTER !== null && e.pointerId !== POINTER) return;   /* 이미 다른 손가락이 누르고 있다 */
+    POINTER = e.pointerId;
     e.preventDefault();
     try { bigBtn.setPointerCapture(e.pointerId); } catch (err) {}
     unlockAudio();
@@ -1045,13 +1099,29 @@
     document.addEventListener(ev, unlockAudio, { passive: true });
   });
   function up() {
+    /* 이미 제스처로 포인터를 잃었으면(pointercancel) 뒤따르는 up도 브라우저 사정 —
+       손을 뗌으로 채점하지 않고, 음표 끝(checkTimers)에서 조용히 정리한다 */
+    if (S.cancelPending) return;
     if (S.ignoreUntilUp) { S.ignoreUntilUp = false; S.pressed = false; return; }
     release();
   }
-  window.addEventListener('pointerup', up);
-  window.addEventListener('pointercancel', function () {
+  /* 그 손가락의 끝(뗌·취소)인지 확인 — 다른 손가락이면 무시하고 false */
+  function pointerDone(id) {
+    if (POINTER !== null && id !== undefined && id !== POINTER) return false;
+    POINTER = null;
+    return true;
+  }
+  window.addEventListener('pointerup', function (e) {
+    if (!pointerDone(e.pointerId)) return;
+    up();
+  });
+  /* 브라우저가 스크롤·확대·길게 누르기 같은 제스처로 포인터를 가져간 경우(pointercancel).
+     손가락은 아직 버튼 위에 있으므로 '손을 뗌'으로 채점하지 않는다 —
+     음표 끝까지는 유지한 것으로 보고, 그때 조용히 눌림을 폰다. */
+  window.addEventListener('pointercancel', function (e) {
+    if (!pointerDone(e.pointerId)) return;
     if (S.ignoreUntilUp) { S.ignoreUntilUp = false; S.pressed = false; return; }
-    release();
+    cancelHold();
   });
   bigBtn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
