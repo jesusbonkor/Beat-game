@@ -28,7 +28,8 @@
     phase: 'idle',              /* idle | count | play | done */
     cells: [], notes: [], rests: [], systems: [],
     beatMs: 1000, totalMs: 0,
-    startAbs: 0, timeOffset: 0, clockAudio: false,
+    startAbs: 0, timeOffset: 0,
+    clickTotal: 0, clickNext: 0, ignoreUntil: 0,
     vt: 0, test: false, raf: 0,
     pressed: false, downMs: 0, heldNote: null, ignoreUntilUp: false,
     ringKeep: -1, lastUpMs: -1e9,
@@ -45,7 +46,7 @@
   function setText(el, t) { if (el && el.textContent !== t) el.textContent = t; }
 
   /* ───────────── 소리 ───────────── */
-  var AC = null, MASTER = null, TONE = null;
+  var AC = null, MASTER = null, TONE = null, RESUMING = false;
 
   function ensureAudio() {
     if (AC) {
@@ -62,11 +63,37 @@
     } catch (e) { AC = null; }
     return AC;
   }
+  /* 무음 1샘플을 한 번 재생해 두면 모바일 브라우저(삼성 인터넷·안드로이드 크롬·iOS)에서
+     오디오 잠금이 확실히 풀린다 */
+  var PRIMED = false;
+  function primeAudio(a) {
+    if (PRIMED || !a || a.state !== 'running' || !a.createBufferSource) return;
+    try {
+      var buf = a.createBuffer(1, 1, a.sampleRate || 22050);
+      var src = a.createBufferSource();
+      src.buffer = buf;
+      src.connect(a.destination);
+      src.start(0);
+      PRIMED = true;
+    } catch (e) {}
+  }
   function unlockAudio() {
     var a = ensureAudio();
-    if (a && a.state === 'suspended') { try { a.resume(); } catch (e) {} }
+    if (!a) return;
+    if (a.state !== 'running') {
+      /* 모바일에서는 resume()이 곧바로 끝나지 않는다 — 끝난 순간 남은 메트로놈을 채운다 */
+      if (RESUMING) return;
+      RESUMING = true;
+      try {
+        var pr = a.resume();
+        var done = function () { RESUMING = false; primeAudio(a); scheduleClicks(); };
+        if (pr && pr.then) pr.then(done, function () { RESUMING = false; });
+        else done();
+      } catch (e) { RESUMING = false; }
+      return;
+    }
+    primeAudio(a);
   }
-  function audioLive() { return !!AC && AC.state === 'running'; }
 
   /* 완주(70%) 알림음 — 부드러운 두 음 */
   function okTick() {
@@ -400,12 +427,34 @@
   }
 
   /* ───────────── 시계 ───────────── */
+  /* 시간 기준은 언제나 performance.now() — 모바일에서 AudioContext가 늦게 깨어나도
+     예비박·판정 시간이 튀지 않는다. 오디오는 소리를 낼 때만 쓴다. */
+  var CLICK_LOOKAHEAD = 260;   /* ms — 이만큼 앞의 메트로놈을 미리 예약한다 */
   function clockSec() {
     if (S.test) return S.vt;
-    if (S.clockAudio && AC && AC.state === 'running') return AC.currentTime;
     return performance.now() / 1000;
   }
   function nowMs() { return (clockSec() - S.startAbs + S.timeOffset) * 1000; }
+
+  /* 메트로놈 — 박자마다 게임 시간을 오디오 시간으로 옮겨 예약한다.
+     AudioContext가 suspended 였다가 resume()으로 늦게 풀려도, 풀린 그 순간부터
+     남은 예비박(4·3·2·1)과 본박을 확실히 울린다. 이미 한참 지난 박은 건너뛴다. */
+  function scheduleClicks() {
+    if (S.test || !S.clickTotal) return;
+    var a = AC;
+    if (!a || a.state !== 'running') return;
+    if (S.phase !== 'count' && S.phase !== 'play') return;
+    var now = nowMs();
+    var nowA = a.currentTime;
+    while (S.clickNext < S.clickTotal) {
+      var k = S.clickNext;
+      var ahead = (k - 4) * S.beatMs - now;    /* 곡 시작(0) 기준 — k=0이 예비박 '4' */
+      if (ahead > CLICK_LOOKAHEAD) break;
+      if (ahead < -S.beatMs * 0.6) { S.clickNext++; continue; }
+      clickAt(ahead > 0 ? nowA + ahead / 1000 : nowA + 0.005, k % 4 === 0);
+      S.clickNext++;
+    }
+  }
 
   /* ───────────── 판정 ───────────── */
   function nearestNote(ms) {
@@ -493,7 +542,23 @@
     updateFoot();
   }
 
+  function beginPlay() {
+    S.phase = 'play';
+    S.countShown = -1;
+    $('countIn').hidden = true;
+  }
+
   function press() {
+    /* 시작 누름의 손가락이 첫 음으로 새지 않게 — 단, pointerup을 놓쳐도 0.7초 뒤엔 풀린다 */
+    if (S.ignoreUntilUp) {
+      if (Date.now() < S.ignoreUntil) return;
+      S.ignoreUntilUp = false;
+    }
+    /* 첫 음 판정 창(−230ms) 안이면 예비박 중이어도 첫 음 입력으로 받는다 */
+    if (S.phase === 'count') {
+      if (nowMs() < -C.GOOD) return;
+      beginPlay();
+    }
     if (S.phase !== 'play') return;
     if (S.pressed) return;
     var ms = nowMs();
@@ -590,6 +655,8 @@
       return;
     }
     var c = currentCell(ms);
+    /* 예비박 끝자락에 먼저 누른 첫 음은 아직 currentCell이 없어도 그 음으로 안내한다 */
+    if (!c && S.pressed && S.heldNote) c = S.heldNote;
     if (!c) {
       status('준비…', '');
       face('준비', '곧 나옵니다');
@@ -717,19 +784,16 @@
     var beatSec = 60 / S.bpm;
     unlockAudio();
     if (S.test) {
-      S.clockAudio = false;
       S.vt = 0;
       S.startAbs = 4 * beatSec;
       S.timeOffset = 0;
+      S.clickTotal = 0; S.clickNext = 0;
     } else {
-      S.clockAudio = audioLive();
-      var nowAbs = S.clockAudio ? AC.currentTime : performance.now() / 1000;
-      S.startAbs = nowAbs + 0.35 + 4 * beatSec;
+      S.startAbs = performance.now() / 1000 + 0.35 + 4 * beatSec;
       S.timeOffset = 0;
-      if (S.clockAudio) {
-        var beats = 4 + song.measures.length * 4;
-        for (var k = 0; k < beats; k++) clickAt(nowAbs + 0.35 + k * beatSec, k % 4 === 0);
-      }
+      S.clickTotal = 4 + song.measures.length * 4;
+      S.clickNext = 0;
+      scheduleClicks();          /* 오디오가 이미 살아 있으면 여기서 예비박부터 예약 */
     }
     $('countIn').hidden = false;
     $('bigBtn').classList.remove('tapstart');
@@ -753,6 +817,7 @@
 
   function tick() {
     if (S.phase !== 'count' && S.phase !== 'play') return;
+    scheduleClicks();            /* 오디오가 방금 풀렸다면 여기서 남은 박을 울린다 */
     var ms = nowMs();
     if (S.phase === 'count') {
       if (ms < 0) {
@@ -776,9 +841,7 @@
         updateChar(ms);
         return;
       }
-      S.phase = 'play';
-      $('countIn').hidden = true;
-      S.countShown = -1;
+      beginPlay();
     }
     checkTimers(ms);
     updateStatus(ms);
@@ -883,6 +946,7 @@
     stopTone(true);
     S.pressed = false; S.heldNote = null; S.ignoreUntilUp = false;
     S.ringKeep = -1;
+    S.clickTotal = 0; S.clickNext = 0;
     $('result').hidden = true;
     $('countIn').hidden = true;
     resetStats();
@@ -965,11 +1029,18 @@
     unlockAudio();
     if (S.phase === 'idle' || S.phase === 'done') {
       startSong();
-      S.ignoreUntilUp = true;
+      S.ignoreUntilUp = true; S.ignoreUntil = Date.now() + 700;
       return;
     }
-    if (S.ignoreUntilUp) return;
     press();
+  });
+  /* 손을 뗄 때·클릭에서도 오디오 잠금을 다시 한 번 확실히 푼다 (삼성 인터넷·안드로이드 크롬) */
+  ['click', 'touchend', 'pointerup', 'touchstart'].forEach(function (ev) {
+    bigBtn.addEventListener(ev, function () { unlockAudio(); }, { passive: true });
+  });
+  /* 첫 터치가 어디에 닿든 오디오는 미리 깨워 둔다 */
+  ['pointerdown', 'touchstart', 'keydown'].forEach(function (ev) {
+    document.addEventListener(ev, unlockAudio, { passive: true });
   });
   function up() {
     if (S.ignoreUntilUp) { S.ignoreUntilUp = false; S.pressed = false; return; }
@@ -987,8 +1058,7 @@
     e.preventDefault();
     if (e.repeat) return;
     unlockAudio();
-    if (S.phase === 'idle' || S.phase === 'done') { startSong(); S.ignoreUntilUp = true; return; }
-    if (S.ignoreUntilUp) return;
+    if (S.phase === 'idle' || S.phase === 'done') { startSong(); S.ignoreUntilUp = true; S.ignoreUntil = Date.now() + 700; return; }
     press();
   });
   document.addEventListener('keyup', function (e) {
@@ -1040,6 +1110,9 @@
     finish: finish,
     idle: goIdle,
     now: nowMs,
+    audio: function () {
+      return { state: AC ? AC.state : 'none', clickTotal: S.clickTotal, clickNext: S.clickNext, sound: S.sound };
+    },
     state: function () {
       return {
         phase: S.phase, songIx: S.songIx, bpm: S.bpm,

@@ -89,7 +89,7 @@ b{font-weight:900}
 .syswrap svg{display:block;width:100%;height:auto}
 .syswrap + .syswrap{border-top:1px dashed rgba(150,185,220,.5);padding-top:4px}
 
-.countin{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(233,245,255,.74)}
+.countin{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(233,245,255,.74);pointer-events:none}
 .countin span{
   display:flex;align-items:center;justify-content:center;
   width:clamp(76px,23vw,120px);height:clamp(76px,23vw,120px);border-radius:50%;

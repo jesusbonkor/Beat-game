@@ -13,6 +13,8 @@ H. 70% 완주 : 링이 음표 70%에서 꽉 차고 'OK! 떼셔도 돼요' · 70%
 D. 진행      : 예비박 4·3·2·1 → 연주 → 결과(정확도·시작/길이/쉼표) → 다시 하기
 E. 두 단 악보: 4마디 곡에서 재생에 따라 한 단씩 넘어감
 F. 실제 입력 : 포인터 down→hold→up · 스페이스바 · 소리 ON/OFF
+M. 모바일 오디오: AudioContext가 suspended로 시작해 resume()이 늦게 풀리는 환경에서도
+               예비박·본박 메트로놈이 실제로 울리는가 · 첫 음 −120ms/0ms 입력이 무시되지 않는가
 
 실행: python3 test-button.py
       BASE=https://jesusbonkor.github.io/Beat-game/button/ python3 test-button.py
@@ -231,6 +233,78 @@ PAGING = r"""
   }
   B.advance(2000);
   return {seq: seq, final: B.state()};
+}
+"""
+
+MOBILE_SIM = r"""
+(() => {
+  const Orig = window.AudioContext || window.webkitAudioContext;
+  const SND = { clicks: [], tones: [], others: [], resumes: 0 };
+  window.__snd = SND;
+  window.__resumeDelay = 120;              /* resume()이 이만큼 늦게 끝난다 (실제 모바일) */
+  const proto = Orig.prototype;
+  const osc = proto.createOscillator;
+  proto.createOscillator = function () {
+    const o = osc.call(this);
+    const ostart = o.start;
+    o.start = function (when) {
+      try {
+        const rec = { type: o.type, f: o.frequency.value,
+                      when: (when === undefined ? this.context.currentTime : when),
+                      ct: this.context.currentTime, st: this.context.state };
+        const key = (o.type === 'square') ? 'clicks' : (o.type === 'sawtooth' ? 'tones' : 'others');
+        SND[key].push(rec);
+      } catch (e) {}
+      return ostart.apply(this, arguments);
+    };
+    return o;
+  };
+  class Patched extends Orig {
+    constructor(...a) {
+      super(...a);
+      this.__st = 'suspended';
+      Object.defineProperty(this, 'state', { get: () => this.__st, configurable: true });
+    }
+    resume() {
+      SND.resumes++;
+      if (this.__st === 'running') { try { Orig.prototype.resume.call(this); } catch (e) {} return Promise.resolve(); }
+      const ctx = this;
+      return new Promise(function (res) {
+        setTimeout(function () {
+          ctx.__st = 'running';
+          try { Orig.prototype.resume.call(ctx); } catch (e) {}
+          res();
+        }, window.__resumeDelay);
+      });
+    }
+  }
+  window.AudioContext = Patched;
+  window.webkitAudioContext = Patched;
+})();
+"""
+
+FIRST_NOTE = r"""
+(at) => {
+  const B = window.__btn;
+  const pop = () => document.getElementById('pop').textContent;
+  B.test(true); B.select(0);
+  const t0 = window.__snd.tones.length;
+  B.start();
+  B.advance(4000 + at);                 /* at = −120(조금 빠름) / 0(정박) / −600(너무 빠름) */
+  const pre = B.state();
+  B.press();
+  const pressed = B.state();
+  const tone = window.__snd.tones.length - t0;
+  B.advance(50);
+  const held = B.state();
+  B.advance(700);                        /* 첫 음(1박) 70% 넘게 유지 */
+  const status = B.state().status;
+  B.release();
+  const after = B.state();
+  return {prePhase: pre.phase, phase: pressed.phase, onset: pressed.notes[0].onset,
+          pop: pop(), countHidden: document.getElementById('countIn').hidden,
+          tone: tone, heldStatus: held.status, holdStatus: status,
+          note0: after.notes[0], pressedAfter: after.pressed};
 }
 """
 
@@ -602,6 +676,84 @@ def main():
         }""")
         check('H16', '누르세요' not in (h6['s750'] or ''), '떼자마자 "누르세요!"로 돌변하지 않는다: %r' % h6['s750'])
         check('H17', '누르세요' in (h6['s970'] or ''), '다음 박이 가까워지면 다시 누르라고 안내: %r' % h6['s970'])
+
+        # ── M. 모바일 오디오(늦게 풀리는 AudioContext) · 메트로놈 · 첫 음 ──
+        pgM = b.new_page(viewport={'width': 360, 'height': 740})
+        pgM.add_init_script(MOBILE_SIM)
+        pgM.goto(BASE); pgM.wait_for_timeout(250)
+        m0 = pgM.evaluate("() => window.__snd.resumes")
+        pgM.click('#bigBtn')
+        pgM.wait_for_timeout(1100)
+        m1 = pgM.evaluate("""() => ({audio: window.__btn.audio(), phase: window.__btn.state().phase,
+                                     clicks: window.__snd.clicks.length, resumes: window.__snd.resumes}) """)
+        check('M1', m1['clicks'] >= 1 and m1['audio']['state'] == 'running',
+              'AudioContext가 suspended로 시작해도 첫 예비박 클릭이 울린다 (resume %d회 · 클릭 %d개 · %s)'
+              % (m1['resumes'], m1['clicks'], m1['audio']['state']))
+        pgM.wait_for_timeout(4200)
+        m2 = pgM.evaluate("""() => ({clicks: window.__snd.clicks, audio: window.__btn.audio(),
+                                     phase: window.__btn.state().phase}) """)
+        cl = m2['clicks']
+        check('M2', len(cl) >= 5 and m2['phase'] in ('play', 'done'),
+              '예비박 4·3·2·1과 본박 메트로놈이 모두 울린다 (클릭 %d개 · %s)' % (len(cl), m2['phase']))
+        check('M3', all(c['when'] >= c['ct'] - 0.05 for c in cl),
+              '모든 클릭이 지나간 시각이 아니라 앞선 시각으로 예약된다 (%s)'
+              % [(round(c['when'] - c['ct'], 3)) for c in cl[:5]])
+        check('M4', any(c['f'] == 1500 for c in cl) and any(c['f'] == 1000 for c in cl),
+              '첫 박 강세(1500Hz)와 보통 박(1000Hz)이 모두 있다')
+        pgM.close()
+
+        # 오디오가 아주 늦게(1.6초) 풀려도 남은 예비박·본박이 울리는가
+        pgL = b.new_page(viewport={'width': 360, 'height': 740})
+        pgL.add_init_script(MOBILE_SIM)
+        pgL.goto(BASE); pgL.wait_for_timeout(200)
+        pgL.evaluate("() => { window.__resumeDelay = 1600; }")
+        pgL.click('#bigBtn')
+        pgL.wait_for_timeout(5300)
+        ml = pgL.evaluate("""() => ({clicks: window.__snd.clicks.map(c => +(c.when - c.ct).toFixed(3)),
+                                      audio: window.__btn.audio(), phase: window.__btn.state().phase}) """)
+        check('M5', len(ml['clicks']) >= 4 and ml['phase'] in ('play', 'done'),
+              '1.6초 늦게 오디오가 풀려도 남은 예비박·본박이 울린다 (클릭 %d개 · %s)'
+              % (len(ml['clicks']), ml['clicks']))
+        check('M6', sum(1 for d in ml['clicks'] if d < 0.05) <= 2,
+              '밀린 클릭을 한꺼번에 몰아 치지 않는다 (즉시 %d개)' % sum(1 for d in ml['clicks'] if d < 0.05))
+        pgL.close()
+
+        # 첫 음 — 조금 빠른 -120ms / 정박 0ms / 너무 빠른 -600ms
+        pgF = b.new_page(viewport={'width': 360, 'height': 740})
+        pgF.add_init_script(MOBILE_SIM)
+        pgF.goto(BASE); pgF.wait_for_timeout(200)
+        e1 = pgF.evaluate(FIRST_NOTE, -120)
+        check('M7', e1['prePhase'] == 'count' and e1['phase'] == 'play' and e1['onset'] == 'perfect',
+              '-120ms(조금 빠름)에 누른 첫 음이 무시되지 않는다 (예비박 %s → %s · onset %s)'
+              % (e1['prePhase'], e1['phase'], e1['onset']))
+        check('M8', e1['tone'] >= 1 and 'PERFECT' in (e1['pop'] or ''),
+              '첫 음에서 바로 소리(TONE)가 시작되고 PERFECT 표시 (%d · %r)' % (e1['tone'], e1['pop']))
+        check('M9', e1['countHidden'] is True and '유지' in (e1['heldStatus'] or ''),
+              '첫 음을 누른 순간 예비박 화면이 사라지고 유지 안내 (%r)' % e1['heldStatus'])
+        check('M10', e1['note0']['hold'] == 'ok' and e1['note0']['q'] == 'perfect' and e1['pressedAfter'] is False,
+              '-120ms에 눌러 70%% 넘게 유지하면 완주 (hold=%s · q=%s)' % (e1['note0']['hold'], e1['note0']['q']))
+
+        e2 = pgF.evaluate(FIRST_NOTE, 0)
+        check('M11', e2['phase'] == 'play' and e2['onset'] == 'perfect' and e2['tone'] >= 1,
+              '정박(0ms)에 누른 첫 음도 PERFECT + 소리 (%s · tone %d)' % (e2['onset'], e2['tone']))
+
+        e3 = pgF.evaluate(FIRST_NOTE, -600)
+        check('M12', e3['phase'] == 'count' and e3['onset'] is None and e3['pressedAfter'] is False,
+              '예비박 중 너무 이른(-600ms) 누름은 첫 음으로 새지 않는다 (%s · onset %s)'
+              % (e3['phase'], e3['onset']))
+
+        # 시작 누름의 손가락이 첫 음으로 새지 않는가 (실제 포인터)
+        pgP = b.new_page(viewport={'width': 360, 'height': 740})
+        pgP.add_init_script(MOBILE_SIM)
+        pgP.goto(BASE); pgP.wait_for_timeout(200)
+        pgP.click('#bigBtn')
+        pgP.wait_for_timeout(500)
+        p1 = pgP.evaluate("""() => ({phase: window.__btn.state().phase, pressed: window.__btn.state().pressed,
+                                    onset: window.__btn.state().notes[0].onset}) """)
+        check('M13', p1['phase'] == 'count' and p1['pressed'] is False and p1['onset'] is None,
+              '시작을 누르고 뗀 손가락은 첫 음으로 기록되지 않는다')
+        pgP.close()
+        pgF.close()
 
         if errs:
             check('Z', False, '브라우저 오류: %s' % errs[:3])
