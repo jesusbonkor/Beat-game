@@ -7,6 +7,9 @@ B. 레이아웃  : 360×740(글자 1.45배) · 320×568 · 390×844 · 760×360(
                — 화면 밖 넘침·겹침·글자 잘림 0건, 버튼 지름 150~190px
 C. 판정      : 시작(±130/230ms) · 길이 유지(65%) · 짧게 뗌 · 쉼표 지킴 ·
                쉼표 오누름 · 연속 음표에서 안 끊음 · 놓친 음(MISS)
+H. 70% 완주 : 링이 음표 70%에서 꽉 차고 'OK! 떼셔도 돼요' · 70%만 눌러도 PERFECT
+               · 연속 4분음표 70%+30% 패턴에서 시작이 깎이지 않음 · 늦게 눌러도
+               70% 채우면 '짧았어요' 없음
 D. 진행      : 예비박 4·3·2·1 → 연주 → 결과(정확도·시작/길이/쉼표) → 다시 하기
 E. 두 단 악보: 4마디 곡에서 재생에 따라 한 단씩 넘어감
 F. 실제 입력 : 포인터 down→hold→up · 스페이스바 · 소리 ON/OFF
@@ -132,6 +135,53 @@ PLAY = r"""
   if (tail > 0) B.advance(tail);
   const s = st();
   return {log: log, state: s, pop: document.getElementById('pop').textContent};
+}
+"""
+
+HOLD_RUN = r"""
+(cfg) => {
+  const B = window.__btn;
+  const pop = () => document.getElementById('pop').textContent;
+  B.test(true); B.select(cfg.song || 0); B.start(); B.advance(4000);
+  const go = (t) => { const d = t - B.now(); if (d > 0) B.advance(d); };
+  const pops = [], statuses = [];
+  for (const n of B.state().notes) {
+    go(n.on + (cfg.late || 0));
+    B.press();
+    const target = n.on + (n.end - n.on) * cfg.frac;
+    const now = B.now();
+    if (target > now) B.advance(target - now);
+    statuses.push(B.state().status);
+    B.release();
+    pops.push(pop());
+    B.advance(10);
+  }
+  B.advance(5000);
+  return {pops: pops, statuses: statuses, state: B.state()};
+}
+"""
+
+RING_GAUGE = r"""
+() => {
+  const B = window.__btn;
+  const ring = document.getElementById('ringFg');
+  const btn = document.getElementById('bigBtn');
+  const read = () => ({
+    st: B.state().status,
+    off: parseFloat(getComputedStyle(ring).strokeDashoffset),
+    cls: ring.getAttribute('class'),
+    full: btn.classList.contains('full')
+  });
+  B.test(true); B.select(0); B.start(); B.advance(4000);   /* t=0 · 4분음표(1박=1000ms) */
+  B.press();
+  B.advance(600); const at60 = read();                    /* 60% */
+  B.advance(120); const at72 = read();                    /* 72% */
+  B.advance(280); const at100 = read();                   /* 곡 끝까지 누름 */
+  B.release(); B.advance(20);
+  const s = B.state();
+  return {at60: at60, at72: at72, at100: at100, C: 2 * Math.PI * 88,
+          note0: s.notes[0], pop: document.getElementById('pop').textContent,
+          offAfter: parseFloat(getComputedStyle(ring).strokeDashoffset), pressed: s.pressed};
 }
 """
 
@@ -270,12 +320,16 @@ def main():
           const d2 = parseFloat(getComputedStyle(document.getElementById('ringFg')).strokeDashoffset);
           B.release(); B.advance(200);
           const d3 = parseFloat(getComputedStyle(document.getElementById('ringFg')).strokeDashoffset);
-          return {d1: d1, d2: d2, d3: d3, held1: held1, cls1: cls1, face1: face1,
+          const keepCls = document.getElementById('ringFg').getAttribute('class');
+          B.advance(400);
+          const d4 = parseFloat(getComputedStyle(document.getElementById('ringFg')).strokeDashoffset);
+          return {d1: d1, d2: d2, d3: d3, d4: d4, keepCls: keepCls, held1: held1, cls1: cls1, face1: face1,
                   C: 2 * Math.PI * 88, pressed: window.__btn.state().pressed};
         }""")
         check('F4', r['held1'] is True and '유지' in r['face1'], '누르는 동안 버튼이 눌림 상태 · 얼굴 %r' % r['face1'])
         check('F5', r['d1'] < r['C'] * 0.95 and r['d2'] <= r['d1'], '누르는 동안 진행 링이 찬다 (%.0f → %.0f / %.0f)' % (r['d1'], r['d2'], r['C']))
-        check('F6', r['d3'] > r['C'] * 0.98 and r['pressed'] is False, '손을 떼면 링이 비고 눌림 해제')
+        check('F6', r['d3'] < r['C'] * 0.05 and 'full' in (r['keepCls'] or ''), '완주한 음은 뗀 직후에도 금빛 꽉 찬 링이 잠깐 남는다 (%.0f · %r)' % (r['d3'], r['keepCls']))
+        check('F6a', r['d4'] > r['C'] * 0.98 and r['pressed'] is False, '잠시 뒤 링이 비고 눌림 해제 (%.0f)' % r['d4'])
 
         # 실제 포인터 down→up 이 정상 동작하는가 (연주 중)
         pg.keyboard.press('Space')
@@ -331,6 +385,7 @@ def main():
         pg9.close()
 
         # ── C. 판정 ──
+        pg.goto(BASE); pg.wait_for_timeout(300)
         pg.goto(BASE); pg.wait_for_timeout(300)
         r = pg.evaluate(PLAY, 'perfect')
         st = r['state']
@@ -485,6 +540,68 @@ def main():
           return B.state().resWord;
         }""")
         check('G12', '완벽' in (g6 or ''), '완벽 연주 한마디: %r' % g6)
+
+        # ── H. 70% 홀드 완주 기준 ──
+        pg.goto(BASE); pg.wait_for_timeout(300)
+        h1 = pg.evaluate(RING_GAUGE)
+        C0 = h1['C']
+        check('H1', h1['at60']['off'] > C0 * 0.10 and not h1['at60']['full'],
+              '60%% 시점에는 링이 아직 덜 참 (offset %.0f / %.0f)' % (h1['at60']['off'], C0))
+        check('H2', h1['at72']['off'] < C0 * 0.02 and h1['at72']['full'] and 'full' in (h1['at72']['cls'] or ''),
+              '70%% 시점에 링이 한 바퀴 꽉 참 (offset %.1f · class %r)' % (h1['at72']['off'], h1['at72']['cls']))
+        check('H3', 'OK' in (h1['at72']['st'] or '') and '떼' in (h1['at72']['st'] or ''),
+              '70%% 시점 안내 문구 %r' % h1['at72']['st'])
+        check('H4', h1['at72']['st'] != h1['at60']['st'], '60%%와 70%% 안내가 다르다 (%r → %r)' % (h1['at60']['st'], h1['at72']['st']))
+        check('H5', h1['note0']['hold'] == 'ok' and h1['note0']['q'] == 'perfect' and '짧' not in (h1['pop'] or ''),
+              '72%%만 누르고 떼도 완주 (hold=%s · q=%s · pop=%r)' % (h1['note0']['hold'], h1['note0']['q'], h1['pop']))
+        check('H6', h1['at100']['full'] and h1['pressed'] is False and h1['offAfter'] > C0 * 0.98,
+              '끝까지 눌러도 꽉 찬 상태 유지 · 떼면 링이 비고 눌림 해제')
+
+        h2 = pg.evaluate(HOLD_RUN, {'song': 0, 'frac': 0.70})
+        st2 = h2['state']
+        check('H7', st2['result'] is not None and st2['result']['acc'] == '100',
+              '1과를 70%%씩만 눌러 끝까지 → 정확도 %s' % (st2['result'] or {}).get('acc'))
+        check('H8', st2['result'] is not None and st2['result']['hold'] == '6/6' and st2['result']['rest'] == '2/2',
+              '길이 유지 %s · 쉼표 지킴 %s' % ((st2['result'] or {}).get('hold'), (st2['result'] or {}).get('rest')))
+        check('H9', all(n['onset'] == 'perfect' for n in st2['notes']), '70%%+30%% 패턴에서 시작(onset)이 깎이지 않음: %s' % [n['onset'] for n in st2['notes']])
+        check('H10', all('짧' not in (p or '') for p in h2['pops']) and st2['miss'] == 0,
+              '떼는 순간 "짧았어요" 0건 · MISS %d · pop %s' % (st2['miss'], h2['pops'][:3]))
+        check('H11', all(('OK' in (s or '')) or ('떼' in (s or '')) for s in h2['statuses']),
+              '70%% 지점마다 "OK! 떼셔도 돼요" 안내: %s' % h2['statuses'][:2])
+
+        h3 = pg.evaluate(HOLD_RUN, {'song': 1, 'frac': 0.70})
+        st3 = h3['state']
+        check('H12', st3['result'] is not None and st3['result']['acc'] == '100' and st3['miss'] == 0,
+              '3과(2박 음 포함) 70%% 홀드 정확도 %s · MISS %d' % ((st3['result'] or {}).get('acc'), st3['miss']))
+
+        h3b = pg.evaluate(HOLD_RUN, {'song': 3, 'frac': 0.70})
+        st3b = h3b['state']
+        check('H12b', st3b['result'] is not None and st3b['result']['acc'] == '100' and st3b['miss'] == 0,
+              '11과(8분·점리듬 섞인 4마디) 70%% 홀드 정확도 %s · MISS %d' % ((st3b['result'] or {}).get('acc'), st3b['miss']))
+
+        h4 = pg.evaluate(HOLD_RUN, {'song': 0, 'frac': 0.72, 'late': 180})
+        st4 = h4['state']
+        check('H13', all('짧' not in (p or '') for p in h4['pops']) and st4['miss'] == 0,
+              '180ms 늦게 눌러도 링 꽉 차고 떼면 "짧았어요" 없음: %s' % h4['pops'][:3])
+        check('H14', st4['good'] + st4['perfect'] == len(st4['notes']), '늦게 눌러도 전부 인정 (PERFECT %d · GOOD %d · MISS %d)' % (st4['perfect'], st4['good'], st4['miss']))
+
+        h5 = pg.evaluate(HOLD_RUN, {'song': 0, 'frac': 0.50})
+        st5 = h5['state']
+        check('H15', any('짧' in (p or '') for p in h5['pops']),
+              '절반(50%%)만 누르면 여전히 "짧았어요" — 기준이 헐거워지지 않음: %s' % h5['pops'][:2])
+
+        h6 = pg.evaluate("""
+        () => {
+          const B = window.__btn;
+          B.test(true); B.select(0); B.start(); B.advance(4000);
+          B.press(); B.advance(700); B.release(); B.advance(50);
+          const s750 = B.state().status;
+          B.advance(220);                       /* 970ms — 다음 박 30ms 전 */
+          const s970 = B.state().status;
+          return {s750: s750, s970: s970};
+        }""")
+        check('H16', '누르세요' not in (h6['s750'] or ''), '떼자마자 "누르세요!"로 돌변하지 않는다: %r' % h6['s750'])
+        check('H17', '누르세요' in (h6['s970'] or ''), '다음 박이 가까워지면 다시 누르라고 안내: %r' % h6['s970'])
 
         if errs:
             check('Z', False, '브라우저 오류: %s' % errs[:3])

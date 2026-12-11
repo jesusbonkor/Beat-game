@@ -13,6 +13,8 @@
   var C = {
     PERFECT: 130,     /* 시작 ±130ms  → PERFECT */
     GOOD: 230,        /* 시작 ±230ms  → GOOD */
+    HOLD_FULL: 0.70,  /* 음 길이의 70%에서 진행 링이 한 바퀴 꽉 찬다 = 완주 */
+    HOLD_EPS: 0.002,  /* 링 꽉 참 판정의 틈 — 손끝 오차(1~2ms)는 꽉 찬 것으로 */
     HOLD_OK: 0.65,    /* 음 길이의 65% 이상 누르면 길이 유지 성공 */
     HOLD_GOOD: 0.45,  /* 45~65% → 짧았어요(GOOD) */
     TAP_MAX: 0.5,     /* 반 박 이하(8분음표)는 톡 눌러도 인정 */
@@ -29,6 +31,7 @@
     startAbs: 0, timeOffset: 0, clockAudio: false,
     vt: 0, test: false, raf: 0,
     pressed: false, downMs: 0, heldNote: null, ignoreUntilUp: false,
+    ringKeep: -1, lastUpMs: -1e9,
     combo: 0, maxCombo: 0, points: 0,
     perfect: 0, good: 0, miss: 0,
     restHit: {},
@@ -64,6 +67,23 @@
     if (a && a.state === 'suspended') { try { a.resume(); } catch (e) {} }
   }
   function audioLive() { return !!AC && AC.state === 'running'; }
+
+  /* 완주(70%) 알림음 — 부드러운 두 음 */
+  function okTick() {
+    if (!S.sound) return;
+    var a = ensureAudio(); if (!a) return;
+    var t = a.currentTime + 0.002;
+    [1318.5, 1760].forEach(function (fq, i) {
+      var o = a.createOscillator(), g = a.createGain();
+      o.type = 'sine'; o.frequency.value = fq;
+      var t0 = t + i * 0.07;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.085, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+      o.connect(g); g.connect(MASTER);
+      o.start(t0); o.stop(t0 + 0.19);
+    });
+  }
 
   function clickAt(when, accent) {
     if (!S.sound) return;
@@ -135,7 +155,7 @@
         var cell = {
           i: i, m: mi, t: mi * 4 + c.t, dur: c.d,
           step: (c.s == null ? null : c.s), rest: (c.s == null),
-          onset: null, hold: null, q: null, downMs: 0
+          onset: null, hold: null, q: null, downMs: 0, full: false
         };
         cell.onMs = cell.t * S.beatMs;
         cell.endMs = (cell.t + cell.dur) * S.beatMs;
@@ -507,20 +527,30 @@
     }
   }
 
+  /* 음표 안에서 지금 어디까지 왔는가 (0~1) — 늦게 눌렀어도 음표 자리로 본다 */
+  function covered(n, ms) {
+    return clamp((ms - n.onMs) / Math.max(1, n.dur * S.beatMs), 0, 1);
+  }
+
   function release() {
     if (!S.pressed) return;
     S.pressed = false;
     var ms = nowMs();
     stopTone();
     var n = S.heldNote; S.heldNote = null;
+    S.lastUpMs = ms;
     if (n && n.onset && !n.hold) {
-      var held = ms - n.downMs;
-      var need = n.dur * S.beatMs;
+      var need = Math.max(1, n.dur * S.beatMs);
+      var fromDown = (ms - n.downMs) / need;   /* 누른 뒤 지난 시간 */
+      var into = (ms - n.onMs) / need;         /* 음표 안에서 도달한 자리 */
+      var got = Math.max(fromDown, into);      /* 둘 중 넉넉한 쪽 — 늦게 눌러도 억울하지 않게 */
       if (n.dur <= C.TAP_MAX + 1e-6) n.hold = 'ok';
-      else if (held >= need * C.HOLD_OK) n.hold = 'ok';
-      else if (held >= need * C.HOLD_GOOD) n.hold = 'short';
+      else if (got >= C.HOLD_OK) n.hold = 'ok';
+      else if (got >= C.HOLD_GOOD) n.hold = 'short';
       else n.hold = 'miss';
       resolveNote(n);
+      /* 완주한 음은 링이 꽉 찬 금빛 그대로 잠깐 남아 "다 채웠다"를 보여 준다 */
+      if (n.hold === 'ok' && n.full) S.ringKeep = ms + 260;
     }
     updateRing(ms);
   }
@@ -577,18 +607,18 @@
     }
     /* 음표 */
     if (S.pressed && S.heldNote === c) {
+      var f = covered(c, ms);
       var left = c.endMs - ms;
       var next = S.cells[c.i + 1];
-      var enough = (ms - c.onMs) >= c.dur * S.beatMs * C.HOLD_OK;
-      if (left <= 300 && next && !next.rest) {
-        status('곧 끊고 다시!', 'warn');
-        face('유지!', '끊을 준비');
-      } else if (left <= 300 && next && next.rest) {
-        status('곧 손 떼세요', 'warn');
-        face('유지!', '곧 쉼표');
-      } else if (enough) {
-        status('좋아요 — 계속 누르고', 'hold');
-        face('유지!', '계속');
+      if (f >= C.HOLD_FULL - C.HOLD_EPS) {
+        /* 70% — 여기서 한 바퀴 다 찼다. 이제 떼어도 100% 완주 */
+        status('OK! 떼셔도 돼요', 'ok');
+        face('OK!', left <= 220
+          ? (next && next.rest ? '지금 떼고 쉬세요' : (next ? '지금 떼고 다시' : '지금 떼세요'))
+          : (next && next.rest ? '떼고 쉬면 돼요' : (next ? '떼고 다시 누르기' : '이제 떼세요')));
+      } else if (f >= C.HOLD_OK) {
+        status('거의 다 왔어요!', 'hold');
+        face('유지!', '조금만 더');
       } else {
         status('유지!', 'hold');
         face('유지!', '계속 누르세요');
@@ -598,6 +628,18 @@
     if (S.pressed) {
       status('새 음은 끊었다가 다시 누르세요', 'warn');
       face('끊고!', '다시 누르세요');
+      return;
+    }
+    /* 방금 친 음 — 다음 음이 가까워질 때만 다시 누르라고 안내 */
+    if (c.q === 'perfect' || c.q === 'good') {
+      var nn = nextNoteAhead(ms);
+      if (nn && (nn.onMs - ms) <= 380 && (ms - S.lastUpMs) >= 150) {
+        status('누르세요!', 'go');
+        face('누르세요!', nn.dur > C.TAP_MAX ? '길게' : '짧게');
+      } else {
+        status('좋아요 — 떼고 다음 박 준비', 'hold');
+        face('잘했어요', nn ? '다음 박 준비' : '끝까지 왔어요');
+      }
       return;
     }
     var dt = c.onMs - ms;
@@ -611,24 +653,37 @@
   }
 
   var RING_C = 2 * Math.PI * 88;
+
+  /* 70%에 닿는 순간 — 링이 꽉 차고 금빛으로 반짝이며 'OK' 소리 */
+  function holdDone() {
+    okTick();
+  }
   function updateRing(ms) {
-    var p = 0, cls = '';
+    var p = 0, cls = '', full = false;
     if (S.pressed) {
       var n = S.heldNote;
       if (n && n.onset) {
-        p = clamp((ms - n.onMs) / Math.max(1, n.dur * S.beatMs), 0, 1);
-        cls = p >= C.HOLD_OK ? 'ok' : '';
+        var f = covered(n, ms);
+        p = clamp(f / C.HOLD_FULL, 0, 1);   /* 음표 70%에서 한 바퀴 꽉 */
+        if (f >= C.HOLD_OK) cls = ' ok';
+        if (f >= C.HOLD_FULL - C.HOLD_EPS) {
+          cls += ' full'; full = true;
+          if (!n.full) { n.full = true; holdDone(); }
+        }
       } else {
-        p = 1; cls = 'bad';
+        p = 1; cls = ' bad';
       }
+    } else if (ms < S.ringKeep) {
+      p = 1; cls = ' ok full';                     /* 방금 완주한 음의 금빛 링 */
     }
     var ring = $('ringFg');
     ring.style.strokeDashoffset = String(RING_C * (1 - p));
-    var want = 'ringfg' + (cls ? ' ' + cls : '');
+    var want = 'ringfg' + cls;
     if (ring.getAttribute('class') !== want) ring.setAttribute('class', want);
     var btn = $('bigBtn');
     btn.classList.toggle('held', !!(S.pressed && S.heldNote));
     btn.classList.toggle('bad', !!(S.pressed && !S.heldNote));
+    btn.classList.toggle('full', full);
   }
 
   /* ───────────── 흐름 ───────────── */
@@ -649,6 +704,7 @@
     S.ignoreUntilUp = false;
     S.pressed = false;
     S.heldNote = null;
+    S.ringKeep = -1;
     S.countShown = -1;
     S.winStart = 0;
     S.phase = 'count';
@@ -826,6 +882,7 @@
     cancelAnimationFrame(S.raf);
     stopTone(true);
     S.pressed = false; S.heldNote = null; S.ignoreUntilUp = false;
+    S.ringKeep = -1;
     $('result').hidden = true;
     $('countIn').hidden = true;
     resetStats();
@@ -953,9 +1010,6 @@
   });
 
   /* ───────────── 시작 ───────────── */
-  var rn = $('ringNeed');
-  rn.style.strokeDasharray = '3 ' + RING_C.toFixed(2);
-  rn.style.strokeDashoffset = String(-RING_C * C.HOLD_OK);
   $('ringFg').style.strokeDasharray = RING_C.toFixed(2);
   $('ringFg').style.strokeDashoffset = String(RING_C);
 
