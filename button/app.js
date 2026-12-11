@@ -11,12 +11,12 @@
 
   /* 판정 기준 — 시니어 학습자에게 넉넉하게 */
   var C = {
-    PERFECT: 130,     /* 시작 ±130ms  → PERFECT */
-    GOOD: 230,        /* 시작 ±230ms  → GOOD */
-    HOLD_FULL: 0.70,  /* 음 길이의 70%에서 진행 링이 한 바퀴 꽉 찬다 = 완주 */
+    PERFECT: 180,     /* 시작 ±180ms  → PERFECT (60BPM 1박 1000ms 기준 ±18%) */
+    GOOD: 280,        /* 시작 ±280ms  → GOOD (±28%) — 안드로이드 터치·오디오 지연 몫 */
+    HOLD_FULL: 0.60,  /* 음 길이의 60%에서 진행 링이 한 바퀴 꽉 찬다 = 완주 */
     HOLD_EPS: 0.002,  /* 링 꽉 참 판정의 틈 — 손끝 오차(1~2ms)는 꽉 찬 것으로 */
-    HOLD_OK: 0.65,    /* 음 길이의 65% 이상 누르면 길이 유지 성공 */
-    HOLD_GOOD: 0.45,  /* 45~65% → 짧았어요(GOOD) */
+    HOLD_OK: 0.60,    /* 음 길이의 60% 이상 누르면 길이 유지 성공 */
+    HOLD_GOOD: 0.40,  /* 40~60% → 짧았어요(GOOD) */
     TAP_MAX: 0.5,     /* 반 박 이하(8분음표)는 톡 눌러도 인정 */
     REST_GRACE: 200,  /* 쉼표가 시작된 뒤 이만큼은 늦게 떼어도 봐 준다 */
     AHEAD: 450,       /* 음표보다 이만큼 먼저 누르면 '조금 빨라요' */
@@ -95,7 +95,7 @@
     primeAudio(a);
   }
 
-  /* 완주(70%) 알림음 — 부드러운 두 음 */
+  /* 완주(60%) 알림음 — 부드러운 두 음 */
   function okTick() {
     if (!S.sound) return;
     var a = ensureAudio(); if (!a) return;
@@ -554,7 +554,7 @@
       if (Date.now() < S.ignoreUntil) return;
       S.ignoreUntilUp = false;
     }
-    /* 첫 음 판정 창(−230ms) 안이면 예비박 중이어도 첫 음 입력으로 받는다 */
+    /* 첫 음 판정 창(−280ms) 안이면 예비박 중이어도 첫 음 입력으로 받는다 */
     if (S.phase === 'count') {
       if (nowMs() < -C.GOOD) return;
       beginPlay();
@@ -610,7 +610,9 @@
       var into = (ms - n.onMs) / need;         /* 음표 안에서 도달한 자리 */
       var got = Math.max(fromDown, into);      /* 둘 중 넉넉한 쪽 — 늦게 눌러도 억울하지 않게 */
       if (n.dur <= C.TAP_MAX + 1e-6) n.hold = 'ok';
-      else if (got >= C.HOLD_OK) n.hold = 'ok';
+      /* 링이 꽉 찬 것으로 보는 0.2% 틈(HOLD_EPS)은 완주로 인정 —
+         "OK! 떼셔도 돼요"가 뜬 순간에 떼었는데 '짧았어요'가 되지 않게 */
+      else if (got >= C.HOLD_OK - C.HOLD_EPS) n.hold = 'ok';
       else if (got >= C.HOLD_GOOD) n.hold = 'short';
       else n.hold = 'miss';
       resolveNote(n);
@@ -678,7 +680,7 @@
       var left = c.endMs - ms;
       var next = S.cells[c.i + 1];
       if (f >= C.HOLD_FULL - C.HOLD_EPS) {
-        /* 70% — 여기서 한 바퀴 다 찼다. 이제 떼어도 100% 완주 */
+        /* 60% — 여기서 한 바퀴 다 찼다. 이제 떼어도 100% 완주 */
         status('OK! 떼셔도 돼요', 'ok');
         face('OK!', left <= 220
           ? (next && next.rest ? '지금 떼고 쉬세요' : (next ? '지금 떼고 다시' : '지금 떼세요'))
@@ -721,7 +723,7 @@
 
   var RING_C = 2 * Math.PI * 88;
 
-  /* 70%에 닿는 순간 — 링이 꽉 차고 금빛으로 반짝이며 'OK' 소리 */
+  /* 60%에 닿는 순간 — 링이 꽉 차고 금빛으로 반짝이며 'OK' 소리 */
   function holdDone() {
     okTick();
   }
@@ -731,7 +733,7 @@
       var n = S.heldNote;
       if (n && n.onset) {
         var f = covered(n, ms);
-        p = clamp(f / C.HOLD_FULL, 0, 1);   /* 음표 70%에서 한 바퀴 꽉 */
+        p = clamp(f / C.HOLD_FULL, 0, 1);   /* 음표 60%에서 한 바퀴 꽉 */
         if (f >= C.HOLD_OK) cls = ' ok';
         if (f >= C.HOLD_FULL - C.HOLD_EPS) {
           cls += ' full'; full = true;
